@@ -1,6 +1,6 @@
 {
-  "name": "주사위 셋",
-  "short_name": "주사위 셋",
+  "name": "Dice Crush",
+  "short_name": "Dice Crush",
   "description": "같은 눈 셋, 이어지는 눈 셋을 모아 터트리는 주사위 퍼즐",
   "lang": "ko",
   "id": "./",

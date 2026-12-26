@@ -3,18 +3,20 @@
   'use strict';
   const { Board, COLS, ROWS } = DiceCore;
   const { stage, progress, facesOf } = DiceStages;
+  const Ranks = DiceRanks, Online = DiceOnline, Replay = DiceReplay;
   const $ = id => document.getElementById(id);
-  const HINT_MS = 7000, BUMPS = 3, REROLLS = 1, FINALE_MAX = 8;
+  const HINT_MS = 7000, { BUMPS, REROLLS } = Replay;
 
   /* ---------- 저장 ---------- */
   const KEY = 'dice-three-v1';
-  const save = Object.assign({ open: 1, stars: {}, muted: false, music: true, run: null, seenHelp: false, seenFaces: 6 }, (() => {
+  const save = Object.assign({ open: 1, stars: {}, muted: false, music: true, run: null, seenHelp: false, seenFaces: 6, ranks: {}, initials: '' }, (() => {
     try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; }
   })());
   const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* 저장이 막힌 환경 */ } };
 
   const view = new DiceView($('board'));
   let board, st, left, moves, score, shown = 0, bumps, rerolls;
+  let seed = 0, log = null;           // 판 번호와 둔 수. 서버가 이것으로 점수를 확인한다. log 가 null 이면 온라인에 올릴 수 없는 판이다.
   let ready = false, busy = true, playing = false, aiming = false, hintAt = 0, picked = save.run ? save.run.n : save.open;
 
   /* ---------- 아이콘: 게임과 같은 그림을 작은 캔버스에 그린다 ---------- */
@@ -124,7 +126,7 @@
       total += s.score;
       st.goals.forEach((g, i) => { rest[i] = Math.max(0, rest[i] - progress(g, s)); });
     }
-    save.run = { n: st.n, sig: JSON.stringify(st), g: board.dump(), left: rest, moves, score: total, bumps, rerolls };
+    save.run = { n: st.n, sig: JSON.stringify(st), g: board.dump(), left: rest, moves, score: total, bumps, rerolls, seed, log: log && log.slice() };
     store();
   }
   function clearRun() { save.run = null; store(); }
@@ -135,19 +137,27 @@
     const s = Number.isInteger(r.n) && r.n >= 1 ? stage(r.n) : null;
     const b = s && r.sig === JSON.stringify(s) && [r.moves, r.score, r.bumps, r.rerolls].every(count) &&
       Array.isArray(r.left) && r.left.length === s.goals.length && r.left.every(count) ? Board.restore(r.g, s.faces) : null;
-    if (!b) clearRun();
-    return b;
+    if (!b) { clearRun(); return null; }
+    // 처음부터 다시 두어 똑같은 판이 나오면 난수까지 이어진 그 판을 쓴다. 안 맞으면(이전 버전의 저장 등) 이 기기 랭킹에만 올린다.
+    const same = x => x && x.state === 'play' && x.moves === r.moves && x.score === r.score && x.bumps === r.bumps && x.rerolls === r.rerolls &&
+      JSON.stringify([x.left, x.board.dump()]) === JSON.stringify([r.left, r.g]);
+    for (const open of [true, false]) {
+      const x = Replay.replay(r.n, r.seed, r.log, open);
+      if (same(x)) return { board: x.board, log: r.log.slice() };
+    }
+    return { board: b, log: null };
   }
 
   async function startStage(n, resume) {
-    const old = resume ? loadRun() : null, r = old ? save.run : null;
+    const back = resume ? loadRun() : null, old = back && back.board, r = old ? save.run : null;
+    seed = r ? r.seed : crypto.getRandomValues(new Uint32Array(1))[0]; log = r ? back.log : [];
     st = stage(n); left = r ? r.left.slice() : st.goals.map(g => g.n);
     moves = r ? r.moves : st.moves; score = shown = r ? r.score : 0;
     bumps = r ? r.bumps : BUMPS; rerolls = r ? r.rerolls : REROLLS;
     aiming = false; playing = true; busy = true;
     $('score').textContent = score.toLocaleString();
     $('title').hidden = true; $('play').hidden = false;
-    board = old || new Board(undefined, st.faces);
+    board = old || new Board(seed, st.faces);
     view.selected = view.cursor = view.hint = null;
     view.dice.clear();
     buildHud(); resize(); tip('');
@@ -197,7 +207,7 @@
     if (b.r < 0 || b.c < 0 || b.r >= ROWS || b.c >= COLS) return;
     busy = true; view.selected = null; view.hint = null; tip('');
     const mine = board, steps = board.swap(a, b);
-    if (steps) { moves--; saveRun(steps); drawHud(); }
+    if (steps) { moves--; if (log) log.push(Replay.code.swap(a, b)); saveRun(steps); drawHud(); }
     await view.swap(a, b, !!steps);
     if (board !== mine) return;
     if (!steps) { busy = false; idle(); return; }
@@ -209,6 +219,7 @@
     if (d.sp === 'star') { tip('별 주사위에는 쓸 수 없습니다. 다른 주사위를 고르세요.'); Sfx.deny(); return; }
     busy = true; aiming = false; bumps--; view.hint = null; tip(''); drawHud();
     const mine = board, steps = board.bump(p);
+    if (log) log.push(Replay.code.bump(p));
     saveRun(steps);
     Sfx.click();
     await view.rollTo(d, 0, 1);
@@ -219,7 +230,7 @@
     if (busy || !playing || !rerolls) return;
     busy = true; aiming = false; rerolls--; view.hint = view.selected = null; tip(''); drawHud();
     const mine = board;
-    board.rerollAll(); saveRun();
+    board.rerollAll(); if (log) log.push(Replay.code.reroll()); saveRun();
     await view.rerollAll(board);
     if (board === mine) { busy = false; idle(); }
   }
@@ -232,19 +243,22 @@
     save.stars[st.n] = Math.max(save.stars[st.n] || 0, stars);
     save.open = Math.max(save.open, st.n + 1);
     clearRun();
+    // 남은 수는 특수 주사위가 되어 터진다. 넘치는 수는 점수로 준다.
+    // 연출을 보다가 나가도 기록이 남도록 최종 점수를 먼저 계산해 랭킹에 올린다.
+    const { steps, extra, total } = Replay.finish(board, spare, score);
+    const place = addRank(st.n, total), run = log && { stage: st.n, seed, log: log.slice(), score: total };
+    const asked = run ? Online.top(st.n) : Promise.resolve(null);
     Sfx.win();
     view.celebrate('목표 달성!');
     await view.wait(1100);
     if (board !== mine) return;
-    // 남은 수는 특수 주사위가 되어 터진다. 넘치는 수는 점수로 준다.
-    const n = Math.min(FINALE_MAX, spare);
-    score += (spare - n) * 500; moves = 0; drawHud();
-    if (!await play(board.finale(n), false)) return;
-    await view.wait(400);
+    score += extra; moves = 0; drawHud();
+    if (!await play(steps, false)) return;
+    const top = await Promise.race([Promise.all([asked, view.wait(400)]).then(x => x[0]), view.wait(1500).then(() => null)]);
     if (board !== mine) return;
     playing = false;
     result('스테이지 ' + st.n + ' 클리어', starText(stars), '점수 ' + score.toLocaleString() + (spare ? '\n남은 수 ' + spare + '개를 보너스로 바꿨습니다.' : ''),
-      '다음 스테이지', () => startStage(st.n + 1));
+      '다음 스테이지', () => startStage(st.n + 1), { n: st.n, place, total, run, top });
   }
 
   function lose() {
@@ -255,16 +269,123 @@
     result('수를 다 썼습니다', '', '남은 목표: ' + rest, '다시 도전', () => startStage(st.n));
   }
 
-  function result(title, stars, text, button, next) {
+  /* ---------- 랭킹 ---------- */
+  const ranksOf = n => Ranks.clean((save.ranks || {})[n]);
+  function addRank(n, total) {
+    if (!save.ranks || typeof save.ranks !== 'object') save.ranks = {};
+    const { list, place } = Ranks.add(save.ranks[n], save.initials, total);
+    if (place >= 0) { save.ranks[n] = list; store(); }
+    return place;
+  }
+  function drawRanks(ol, list, mine) {
+    ol.replaceChildren(...Array.from({ length: Ranks.PLACES }, (_, i) => {
+      const li = document.createElement('li'), r = list[i];
+      [i + 1 + '등', r ? r.name : '비어 있음', r ? r.score.toLocaleString() : ''].forEach((t, k) => {
+        const e = document.createElement(k === 1 ? 'b' : 'span'); e.textContent = t; li.append(e);
+      });
+      li.classList.toggle('empty', !r); li.classList.toggle('mine', i === mine);
+      return li;
+    }));
+  }
+  let rankAt = 1, rankTab = Online.on ? 'online' : 'local', entry = null, shownRec = null;
+  function openRanks(n) {
+    rankAt = Math.max(1, Math.min(save.open, n));
+    $('rankStage').textContent = '스테이지 ' + rankAt;
+    $('rankPrev').disabled = rankAt <= 1; $('rankNext').disabled = rankAt >= save.open;
+    $('rankTabs').hidden = !Online.on;
+    $('tabOnline').setAttribute('aria-pressed', rankTab === 'online'); $('tabLocal').setAttribute('aria-pressed', rankTab === 'local');
+    if (!$('ranks').open) $('ranks').showModal();
+    if (rankTab === 'local') {
+      drawRanks($('rankList'), ranksOf(rankAt), -1);
+      $('rankNote').textContent = '스테이지를 클리어한 점수만 오르고, 이 기기에 저장됩니다.';
+      return;
+    }
+    drawRanks($('rankList'), [], -1); $('rankList').classList.add('loading');
+    $('rankNote').textContent = '불러오는 중';
+    const at = rankAt;
+    Online.top(at).then(list => {
+      if (at !== rankAt || rankTab !== 'online') return;      // 그사이 다른 스테이지로 넘겼다
+      $('rankList').classList.remove('loading');
+      if (list) drawRanks($('rankList'), list, -1);
+      $('rankNote').textContent = list ? '모든 사람의 기록입니다. 한 사람은 가장 높은 점수 하나만 오릅니다.' : '지금은 불러올 수 없습니다. 인터넷 연결을 확인하고 다시 열어 주세요.';
+    });
+  }
+  $('tabOnline').onclick = () => { rankTab = 'online'; openRanks(rankAt); };
+  $('tabLocal').onclick = () => { rankTab = 'local'; $('rankList').classList.remove('loading'); openRanks(rankAt); };
+  // 결과 창의 순위표. 온라인 순위를 알면 그것을, 모르면 이 기기 순위를 보여 준다.
+  function drawResult(rec, name) {
+    const known = rec.top && Ranks.add(rec.top, name, rec.total);
+    $('resRankTitle').textContent = known ? '온라인 랭킹' : '이 기기 랭킹'; $('resRankTitle').hidden = !Online.on;
+    if (known) drawRanks($('resRanks'), known.list, known.place); else drawRanks($('resRanks'), ranksOf(rec.n), rec.place);
+  }
+  // 이 기기 기록은 이미 올려 두었으니 이름만 바꾼다. 치는 대로 저장된다.
+  function nameRank() {
+    if (!entry) return;
+    const name = Ranks.initials($('rankName').value);
+    if (entry.place >= 0) { const list = ranksOf(entry.n); list[entry.place].name = name; save.ranks[entry.n] = Ranks.clean(list); }
+    if (name) save.initials = name;
+    store(); drawResult(entry, name); drawButtons();
+  }
+  // 입력칸이 열려 있을 때 넘어가면 기록도 함께 올라간다는 것을 버튼에 적어 준다
+  function drawButtons() {
+    const also = entry && Ranks.initials($('rankName').value) ? '기록하고 ' : '';
+    $('resMain').textContent = also + $('resMain').dataset.text; $('resHome').textContent = also + '처음으로';
+  }
+  function commitRank() {
+    const rec = entry, name = Ranks.initials($('rankName').value);
+    if (!rec) return;
+    nameRank(); entry = null; $('rankForm').hidden = true; drawButtons();
+    if (!name || !rec.send) return;
+    $('resNote').textContent = '온라인 랭킹에 올리는 중';
+    Online.submit(rec.run, name).then(r => {
+      if (shownRec !== rec) return;             // 이미 다른 판의 결과를 보고 있다
+      if (r.state === 'ok') { $('resRankTitle').textContent = '온라인 랭킹'; drawRanks($('resRanks'), r.list, r.place); }
+      $('resNote').textContent = r.state === 'wait' ? '지금은 연결되지 않아 나중에 자동으로 올립니다.'
+        : r.state === 'no' ? (r.error === 'rules' ? '새 버전이 나와서 온라인에는 올리지 못했습니다. 앱을 닫았다가 다시 열어 주세요.' : '온라인 랭킹에 올리지 못했습니다. 이 기기 랭킹에는 남아 있습니다.')
+          : r.kept ? name + '의 더 높은 기록이 이미 있습니다.' : r.place < 0 ? '그사이 다른 기록에 밀려 3등 안에 들지 못했습니다.' : '온라인 ' + (r.place + 1) + '등에 올랐습니다!';
+    });
+  }
+  $('rankName').addEventListener('input', e => {
+    // 한글은 조합이 끝난 뒤에 줄여야 글자가 깨지지 않는다
+    if (!e.isComposing && $('rankName').value !== Ranks.initials($('rankName').value)) $('rankName').value = Ranks.initials($('rankName').value);
+    nameRank();
+  });
+  $('rankName').addEventListener('compositionend', () => { $('rankName').value = Ranks.initials($('rankName').value); nameRank(); });
+  $('rankForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!Ranks.initials($('rankName').value)) { $('rankName').focus(); return; }
+    commitRank();
+    Sfx.unlock(); Sfx.make(); $('resMain').focus();
+  });
+  $('btnRanks').onclick = () => openRanks(picked);
+  $('btnRanks2').onclick = () => { $('menu').close(); openRanks($('play').hidden ? picked : st.n); };
+  $('rankPrev').onclick = () => openRanks(rankAt - 1);
+  $('rankNext').onclick = () => openRanks(rankAt + 1);
+
+  function result(title, stars, text, button, next, rec) {
+    // 온라인 등수는 순위표를 받아 왔을 때만 안다. 못 받았으면 이 기기 순위에 든 기록만 나중에 올려 본다.
+    const online = rec && rec.top ? Ranks.add(rec.top, '', rec.total).place : -1, ranked = !!rec && (rec.place >= 0 || online >= 0);
+    if (rec) rec.send = !!rec.run && Online.on && (online >= 0 || !rec.top);
+    shownRec = rec || null; entry = ranked ? rec : null;
+    $('resNote').textContent = !ranked ? '' : rec.send ? '이니셜과 점수는 온라인 랭킹에서 누구나 볼 수 있습니다.'
+      : Online.on && !rec.run ? '이전 버전에서 시작한 판이라 이 기기 랭킹에만 남습니다.' : '';
+    $('resRankTitle').hidden = true;
+    $('rankForm').hidden = !ranked; $('resRanks').hidden = !stars;
+    if (ranked) {
+      $('rankPlace').textContent = online >= 0 ? '온라인 ' + (online + 1) + '등!' : (Online.on ? '이 기기 ' : '') + (rec.place + 1) + '등 기록!';
+      $('rankName').value = save.initials;
+    }
+    if (rec) drawResult(rec, save.initials);
     $('resTitle').textContent = title;
     $('resStars').replaceChildren(...[...stars].map(c => { const b = document.createElement('b'); b.textContent = '★'; b.className = c === '★' ? 'got' : ''; return b; }));
     $('resStars').hidden = !stars; $('result').classList.toggle('won', !!stars);
     if (stars) $('resStars').setAttribute('role', 'img');
     if (stars) $('resStars').setAttribute('aria-label', '별 3개 중 ' + (stars.split('★').length - 1) + '개');
     $('resText').textContent = text; $('resText').style.whiteSpace = 'pre-line';
-    $('resMain').textContent = button;
-    $('resMain').onclick = () => { $('result').close(); next(); };
-    $('result').showModal();
+    $('resMain').dataset.text = button; drawButtons();
+    $('resMain').onclick = () => { commitRank(); $('result').close(); next(); };
+    $('result').showModal(); $('result').scrollTop = 0;
+    if (ranked && !save.initials) $('rankName').focus({ preventScroll: true });     // 이름이 있으면 자판을 띄우지 않는다
   }
 
   function home() {
@@ -364,7 +485,8 @@
   $('btnReroll').onclick = () => { Sfx.unlock(); useReroll(); };
   $('btnHelp').onclick = () => { $('menu').close(); openHelp(); };
   $('btnHelp2').onclick = openHelp;
-  $('btnHome').onclick = $('resHome').onclick = home;
+  $('btnHome').onclick = home;
+  $('resHome').onclick = () => { commitRank(); home(); };
   $('btnStart').onclick = () => { Sfx.unlock(); startStage(picked, !!save.run && save.run.n === picked); };
   $('btnRestart').onclick = () => { Sfx.unlock(); clearRun(); startStage(picked); };
   $('prevStage').onclick = () => { picked--; drawPicker(); };

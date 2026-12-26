@@ -53,7 +53,10 @@
   class Board {
     constructor(seed, faces) {
       this.faces = faces || MIN_FACES;
-      this.rng = makeRng(seed === undefined ? (Math.random() * 2 ** 32) : seed);
+      if (seed === undefined) seed = Math.random() * 2 ** 32;
+      this.rng = makeRng(seed);
+      // 힌트용 난수는 따로 둔다. 힌트를 몇 번 보든 판의 흐름이 같아야 서버가 기록을 다시 두어 볼 수 있다.
+      this.pickRng = makeRng(seed ^ 0x5bd1e995);
       this.nextId = 1;
       this.g = [];
       this.fillFresh();
@@ -177,7 +180,7 @@
 
     findMove() {
       const m = this.allMoves();
-      return m.length ? m[Math.floor(this.rng() * m.length)] : null;
+      return m.length ? m[Math.floor(this.pickRng() * m.length)] : null;
     }
 
     /* ---------- 조작 ---------- */
@@ -330,7 +333,7 @@
             hit(r, c, f.t + 0.05 * Math.max(Math.abs(r - f.r), Math.abs(c - f.c)));
         } else if (f.type === 'all') {
           for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
-            hit(r, c, f.t + 0.05 * Math.hypot(r - f.r, c - f.c));
+            hit(r, c, f.t + 0.05 * Math.sqrt((r - f.r) ** 2 + (c - f.c) ** 2));     // hypot 은 브라우저마다 끝자리가 다를 수 있다
         } else if (f.type === 'star') {
           // 다른 폭발에 휘말린 별은 가장 많은 숫자를 고른다
           const v = f.v || this.mostCommon();
