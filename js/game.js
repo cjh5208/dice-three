@@ -8,14 +8,14 @@
 
   /* ---------- 저장 ---------- */
   const KEY = 'dice-three-v1';
-  const save = Object.assign({ open: 1, stars: {}, muted: false, seenHelp: false, seenFaces: 6 }, (() => {
+  const save = Object.assign({ open: 1, stars: {}, muted: false, music: true, run: null, seenHelp: false, seenFaces: 6 }, (() => {
     try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; }
   })());
   const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* 저장이 막힌 환경 */ } };
 
   const view = new DiceView($('board'));
   let board, st, left, moves, score, shown = 0, bumps, rerolls;
-  let busy = true, playing = false, aiming = false, hintAt = 0, picked = save.open;
+  let ready = false, busy = true, playing = false, aiming = false, hintAt = 0, picked = save.run ? save.run.n : save.open;
 
   /* ---------- 아이콘: 게임과 같은 그림을 작은 캔버스에 그린다 ---------- */
   function icon(v, sp, px) {
@@ -82,13 +82,40 @@
   }, 500);
 
   /* ---------- 진행 ---------- */
-  async function startStage(n) {
-    st = stage(n); left = st.goals.map(g => g.n);
-    moves = st.moves; score = shown = 0; bumps = BUMPS; rerolls = REROLLS;
+  /*
+   * 이어서 하기. 수를 둔 순간 연쇄가 끝난 뒤의 상태를 미리 저장하므로,
+   * 연출 도중에 앱이 꺼져도 그 수의 결과부터 이어진다.
+   */
+  function saveRun(steps) {
+    const rest = left.slice(); let total = score;
+    for (const s of steps || []) {
+      total += s.score;
+      st.goals.forEach((g, i) => { rest[i] = Math.max(0, rest[i] - progress(g, s)); });
+    }
+    save.run = { n: st.n, sig: JSON.stringify(st), g: board.dump(), left: rest, moves, score: total, bumps, rerolls };
+    store();
+  }
+  function clearRun() { save.run = null; store(); }
+  // 저장된 판을 되살린다. 스테이지 구성이 바뀌었거나 데이터가 깨졌으면 버린다.
+  function loadRun() {
+    const r = save.run, count = x => Number.isInteger(x) && x >= 0;
+    if (!r) return null;
+    const s = Number.isInteger(r.n) && r.n >= 1 ? stage(r.n) : null;
+    const b = s && r.sig === JSON.stringify(s) && [r.moves, r.score, r.bumps, r.rerolls].every(count) &&
+      Array.isArray(r.left) && r.left.length === s.goals.length && r.left.every(count) ? Board.restore(r.g, s.faces) : null;
+    if (!b) clearRun();
+    return b;
+  }
+
+  async function startStage(n, resume) {
+    const old = resume ? loadRun() : null, r = old ? save.run : null;
+    st = stage(n); left = r ? r.left.slice() : st.goals.map(g => g.n);
+    moves = r ? r.moves : st.moves; score = shown = r ? r.score : 0;
+    bumps = r ? r.bumps : BUMPS; rerolls = r ? r.rerolls : REROLLS;
     aiming = false; playing = true; busy = true;
-    $('score').textContent = '0';
+    $('score').textContent = score.toLocaleString();
     $('title').hidden = true; $('play').hidden = false;
-    board = new Board(undefined, st.faces);
+    board = old || new Board(undefined, st.faces);
     view.selected = view.cursor = view.hint = null;
     view.dice.clear();
     buildHud(); resize(); tip('');
@@ -97,9 +124,10 @@
     const mine = board;
     await view.deal(board);
     if (board !== mine) return;
+    $('board').focus({ preventScroll: true });
+    if (old) { await settle(); return; }
     busy = false; idle();
     if (n === 1) tip('주사위를 옆으로 밀어 보세요. 3 4 5도 터집니다.');
-    $('board').focus({ preventScroll: true });
   }
 
   // 계산된 단계를 재생하고 목표를 갱신한다. 도중에 판이 바뀌면(처음으로) false.
@@ -123,7 +151,7 @@
     if (moves <= 0) return lose();
     if (!board.findMove()) {
       tip('둘 곳이 없어서 판을 다시 굴렸습니다.');
-      board.rerollAll();
+      board.rerollAll(); saveRun();
       await view.rerollAll(board);
       if (board !== mine) return;
     }
@@ -135,7 +163,7 @@
     if (b.r < 0 || b.c < 0 || b.r >= ROWS || b.c >= COLS) return;
     busy = true; view.selected = null; view.hint = null; tip('');
     const mine = board, steps = board.swap(a, b);
-    if (steps) { moves--; drawHud(); }
+    if (steps) { moves--; saveRun(steps); drawHud(); }
     await view.swap(a, b, !!steps);
     if (board !== mine) return;
     if (!steps) { busy = false; idle(); return; }
@@ -147,6 +175,7 @@
     if (d.sp === 'star') { tip('별 주사위에는 쓸 수 없습니다. 다른 주사위를 고르세요.'); Sfx.deny(); return; }
     busy = true; aiming = false; bumps--; view.hint = null; tip(''); drawHud();
     const mine = board, steps = board.bump(p);
+    saveRun(steps);
     Sfx.click();
     await view.rollTo(d, 0, 1);
     if (board === mine && await play(steps, true)) await settle();
@@ -156,7 +185,7 @@
     if (busy || !playing || !rerolls) return;
     busy = true; aiming = false; rerolls--; view.hint = view.selected = null; tip(''); drawHud();
     const mine = board;
-    board.rerollAll();
+    board.rerollAll(); saveRun();
     await view.rerollAll(board);
     if (board === mine) { busy = false; idle(); }
   }
@@ -168,7 +197,7 @@
     const stars = spare >= st.moves * 0.35 ? 3 : spare >= st.moves * 0.15 ? 2 : 1;
     save.stars[st.n] = Math.max(save.stars[st.n] || 0, stars);
     save.open = Math.max(save.open, st.n + 1);
-    store();
+    clearRun();
     Sfx.win();
     view.text('목표 달성!', (COLS - 1) / 2, 3.2, '#ffd65c', 0.95, 1500);
     await view.wait(1100);
@@ -185,7 +214,7 @@
   }
 
   function lose() {
-    playing = false;
+    playing = false; clearRun();
     Sfx.lose();
     const rest = st.goals.map((g, i) => left[i] > 0 && (g.type === 'face' ? '눈 ' + g.v : NAMES[g.type]) + ' ' + left[i].toLocaleString())
       .filter(Boolean).join(', ');
@@ -208,6 +237,7 @@
     view.dice.clear(); view.tweens = []; view.timers = []; view.fx = []; view.texts = []; view.particles = [];
     picked = Math.min(save.open, st ? Math.max(st.n, picked) : save.open);
     if (st && save.open === st.n + 1) picked = save.open;
+    if (save.run) picked = save.run.n;
     $('play').hidden = true; $('title').hidden = false;
     drawPicker();
   }
@@ -216,6 +246,11 @@
     $('pickNo').textContent = '스테이지 ' + picked;
     $('pickFaces').textContent = '눈 1~' + facesOf(picked);
     $('pickStars').textContent = save.stars[picked] ? starText(save.stars[picked]) : '\u00a0';
+    const run = save.run && save.run.n === picked ? save.run : null;
+    if (run) $('pickStars').textContent = '남은 수 ' + run.moves + ', 점수 ' + run.score.toLocaleString();
+    $('pickStars').classList.toggle('run', !!run);
+    if (ready) $('btnStart').textContent = run ? '이어서 하기' : '시작';
+    $('btnRestart').hidden = !run;
     $('prevStage').disabled = picked <= 1;
     $('nextStage').disabled = picked >= save.open;
   }
@@ -290,16 +325,24 @@
     if (aiming) canvas.focus({ preventScroll: true });
   };
   $('btnReroll').onclick = () => { Sfx.unlock(); useReroll(); };
-  $('btnHelp').onclick = $('btnHelp2').onclick = openHelp;
+  $('btnHelp').onclick = () => { $('menu').close(); openHelp(); };
+  $('btnHelp2').onclick = openHelp;
   $('btnHome').onclick = $('resHome').onclick = home;
-  $('btnStart').onclick = () => { Sfx.unlock(); startStage(picked); };
+  $('btnStart').onclick = () => { Sfx.unlock(); startStage(picked, !!save.run && save.run.n === picked); };
+  $('btnRestart').onclick = () => { Sfx.unlock(); clearRun(); startStage(picked); };
   $('prevStage').onclick = () => { picked--; drawPicker(); };
   $('nextStage').onclick = () => { picked++; drawPicker(); };
   document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
   $('result').addEventListener('cancel', e => e.preventDefault());
 
-  function drawMute() { $('btnMute').textContent = save.muted ? '소리 끔' : '소리 켬'; $('btnMute').setAttribute('aria-pressed', !save.muted); }
-  $('btnMute').onclick = () => { save.muted = !save.muted; Sfx.unlock(); Sfx.setMuted(save.muted); store(); drawMute(); };
+  function drawSound() {
+    for (const [id, on] of [['swMusic', save.music], ['swSfx', !save.muted]]) {
+      $(id).setAttribute('aria-checked', on); $(id).lastElementChild.textContent = on ? '켬' : '끔';
+    }
+  }
+  $('swMusic').onclick = () => { save.music = !save.music; Sfx.unlock(); Sfx.setMusic(save.music); store(); drawSound(); };
+  $('swSfx').onclick = () => { save.muted = !save.muted; Sfx.unlock(); Sfx.setMuted(save.muted); store(); drawSound(); Sfx.click(); };
+  $('btnMenu').onclick = $('btnMenu2').onclick = () => $('menu').showModal();
 
   function resize() {
     if ($('play').hidden) return;
@@ -312,14 +355,15 @@
   addEventListener('pointerup', () => Sfx.unlock());
 
   /* ---------- 시작 ---------- */
-  Sfx.setMuted(save.muted); drawMute(); drawPicker();
+  Sfx.setMuted(save.muted); Sfx.setMusic(save.music); drawSound();
+  loadRun(); picked = save.run ? save.run.n : save.open; drawPicker();
   view.load().then(() => {
     document.querySelectorAll('[data-dice]').forEach(el => {
       const list = el.dataset.dice.split(' ');
       el.append(...list.map(x => { const [v, sp] = x.split(':'); return icon(+v, sp, list.length > 3 ? 24 : 40); }));
     });
     view.start();
-    $('btnStart').disabled = false; $('btnStart').textContent = '시작';
+    ready = true; $('btnStart').disabled = false; drawPicker();
     if (new URLSearchParams(location.search).has('debug'))
       window.dice = { view, save, get board() { return board; }, get busy() { return busy; }, get left() { return left; }, get moves() { return moves; },
         set moves(n) { moves = n; drawHud(); }, set left(x) { left = x; drawHud(); }, trySwap };

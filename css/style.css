@@ -111,6 +111,7 @@ b, strong { font-weight: 800; }
 .picker b { display: block; font-size: 1.25rem; }
 .picker small { display: block; font-size: .88rem; color: var(--soft); }
 .picker span, .stars { color: var(--gold); letter-spacing: .1em; }
+.picker span.run { color: #55485c; letter-spacing: 0; font-size: .92rem; }
 
 /* 카드 */
 .card {
@@ -134,6 +135,12 @@ b, strong { font-weight: 800; }
 .rules dt canvas + canvas { margin-left: -4px; }
 .rules dd { line-height: 1.4; font-size: .95rem; }
 .rules b { display: block; }
+.switch {
+  display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; padding: 0 16px;
+  margin-top: 8px; border-radius: 12px; background: #f1e4c8; font-weight: 700; font-size: 1.05rem;
+}
+.switch em { font-style: normal; font-weight: 800; color: #8a7a66; }
+.switch[aria-checked="true"] em { color: #15803a; }
 .dice-row { display: flex; justify-content: center; margin: 10px 0; }
 .result .stars { font-size: 2.8rem; line-height: 1.2; }
 .stars i { font-style: normal; color: #ddcdae; }

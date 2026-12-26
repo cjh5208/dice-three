@@ -71,6 +71,21 @@
       return b;
     }
 
+    // 저장용: 칸마다 [눈, 능력]
+    dump() { return this.g.map(row => row.map(d => [d.v, d.sp])); }
+
+    // 저장한 판을 되살린다. 형식이 조금이라도 이상하면 null.
+    static restore(rows, faces) {
+      const kinds = [null, 'row', 'col', 'bomb'];
+      const ok = Array.isArray(rows) && rows.length === ROWS && rows.every(row => Array.isArray(row) && row.length === COLS &&
+        row.every(x => Array.isArray(x) && (x[1] === 'star' ? x[0] === 0
+          : Number.isInteger(x[0]) && x[0] >= 1 && x[0] <= faces && kinds.includes(x[1]))));
+      if (!ok) return null;
+      const b = new Board(undefined, faces);
+      b.g = rows.map(row => row.map(([v, sp]) => b.make(v, sp)));
+      return b.findGroups().length ? null : b;
+    }
+
     fillFresh() {
       do {
         this.g = Array.from({ length: ROWS }, () => new Array(COLS).fill(null));
