@@ -4,7 +4,7 @@
  * 파일이 하나라도 바뀌면 VERSION 이 달라져 전체를 새로 받으므로, 옛 파일과 새 파일이 섞이지 않는다.
  */
 const PREFIX = 'dice-three-';
-const VERSION = PREFIX + '50bd559b9e';
+const VERSION = PREFIX + '142ab92c49';
 const FILES = [
   "./",
   "manifest.webmanifest",

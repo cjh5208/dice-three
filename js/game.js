@@ -39,6 +39,7 @@
   /* ---------- 상태 표시 ---------- */
   function buildHud() {
     $('stageNo').textContent = '스테이지 ' + st.n;
+    $('goals').parentNode.classList.toggle('many', st.goals.length > 1);
     $('goals').replaceChildren(...st.goals.map(g => {
       const li = document.createElement('li'), i = document.createElement('div'), n = document.createElement('span');
       i.className = 'icon'; i.append(...goalIcon(g)); n.className = 'left';
@@ -57,6 +58,7 @@
         n.textContent = text;
       }
       li.classList.toggle('done', left[i] <= 0);
+      li.style.setProperty('--p', 1 - left[i] / st.goals[i].n);
     });
     $('moves').textContent = moves;
     $('moves').parentNode.classList.toggle('low', moves <= 3);
@@ -73,6 +75,28 @@
     }
     requestAnimationFrame(countUp);
   })();
+
+  // 목표에 보탬이 된 주사위가 빛이 되어 위쪽 목표로 날아간다
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function flyToGoals(x, before) {
+    if (still || !document.body.animate) return;
+    st.goals.forEach((g, i) => {
+      if (before[i] <= 0 || !progress(g, x)) return;
+      const li = $('goals').children[i], b = li.getBoundingClientRect(), tx = b.left + b.width / 2, ty = b.top + b.height / 2;
+      const from = g.type === 'face' ? x.cleared.filter(c => c.die.v === g.v) : g.type === 'special' ? x.created
+        : x.groups.filter(k => g.type === 'score' || k.kind === g.type).flatMap(k => g.type === 'score' ? [k.cells[1]] : k.cells);
+      from.slice(0, 6).forEach((p, k) => {
+        const o = document.createElement('i'), a = view.clientOf(p), v = g.type === 'score' ? 0 : p.v || (p.die ? p.die.v : 0);
+        o.className = 'orb'; o.style.setProperty('--c', view.colorOf(v));
+        document.body.append(o);
+        const at = (px, py, z) => 'translate(' + px + 'px,' + py + 'px) scale(' + z + ')', side = (k % 2 ? 1 : -1) * (30 + k * 8);
+        const fly = o.animate([{ transform: at(a.x, a.y, 0.5) }, { transform: at((a.x + tx) / 2 + side, (a.y + ty) / 2, 1.3), offset: 0.5 }, { transform: at(tx, ty, 0.6) }],
+          { duration: 520, delay: k * 45, easing: 'ease-in', fill: 'both' });
+        fly.onfinish = () => { o.remove(); li.classList.remove('hit'); void li.offsetWidth; li.classList.add('hit'); };
+        fly.oncancel = () => o.remove();
+      });
+    });
+  }
   const tip = t => { $('tip').textContent = t || ''; };
 
   function idle() { view.hint = null; hintAt = view.now + HINT_MS; }
@@ -136,7 +160,9 @@
     for (const s of steps) {
       await view.playStep(s, x => {
         if (board !== mine) return;
+        const before = left.slice();
         score += x.score;
+        if (counts) flyToGoals(x, before);
         if (counts) st.goals.forEach((g, i) => { left[i] = Math.max(0, left[i] - progress(g, x)); });
         drawHud();
       });
@@ -199,7 +225,7 @@
     save.open = Math.max(save.open, st.n + 1);
     clearRun();
     Sfx.win();
-    view.text('목표 달성!', (COLS - 1) / 2, 3.2, '#ffd65c', 0.95, 1500);
+    view.celebrate('목표 달성!');
     await view.wait(1100);
     if (board !== mine) return;
     // 남은 수는 특수 주사위가 되어 터진다. 넘치는 수는 점수로 준다.
@@ -223,7 +249,9 @@
 
   function result(title, stars, text, button, next) {
     $('resTitle').textContent = title;
-    $('resStars').textContent = stars; $('resStars').hidden = !stars;
+    $('resStars').replaceChildren(...[...stars].map(c => { const b = document.createElement('b'); b.textContent = '★'; b.className = c === '★' ? 'got' : ''; return b; }));
+    $('resStars').hidden = !stars; $('result').classList.toggle('won', !!stars);
+    if (stars) $('resStars').setAttribute('role', 'img');
     if (stars) $('resStars').setAttribute('aria-label', '별 3개 중 ' + (stars.split('★').length - 1) + '개');
     $('resText').textContent = text; $('resText').style.whiteSpace = 'pre-line';
     $('resMain').textContent = button;
@@ -234,7 +262,8 @@
   function home() {
     if ($('result').open) $('result').close();
     board = null; playing = false; busy = true; aiming = false;
-    view.dice.clear(); view.tweens = []; view.timers = []; view.fx = []; view.texts = []; view.particles = [];
+    document.querySelectorAll('.orb').forEach(o => o.remove());
+    view.dice.clear(); view.heat = 0; view.tweens = []; view.timers = []; view.fx = []; view.texts = []; view.particles = [];
     picked = Math.min(save.open, st ? Math.max(st.n, picked) : save.open);
     if (st && save.open === st.n + 1) picked = save.open;
     if (save.run) picked = save.run.n;
@@ -245,7 +274,7 @@
   function drawPicker() {
     $('pickNo').textContent = '스테이지 ' + picked;
     $('pickFaces').textContent = '눈 1~' + facesOf(picked);
-    $('pickStars').textContent = save.stars[picked] ? starText(save.stars[picked]) : '\u00a0';
+    $('pickStars').textContent = save.stars[picked] ? starText(save.stars[picked]) : starText(0);
     const run = save.run && save.run.n === picked ? save.run : null;
     if (run) $('pickStars').textContent = '남은 수 ' + run.moves + ', 점수 ' + run.score.toLocaleString();
     $('pickStars').classList.toggle('run', !!run);

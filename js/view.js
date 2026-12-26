@@ -14,6 +14,8 @@
   const STAR_ROW = 9;
   const DIE = 1.18;                   // 스프라이트 한 칸을 그릴 크기(칸 단위). 주사위 몸통은 약 0.83칸
   const COLORS = ['#ffd65c', '#ff3350', '#ff6a2a', '#ffb51f', '#2fce5b', '#3391ff', '#a452ff', '#ff7cc8', '#22c7c9', '#f4efe6'];
+  const HEAT = ['#ffd65c', '#ffd65c', '#ffd65c', '#ffa03c', '#ff6a5c', '#ff6ac0', '#b98aff'];   // 연쇄가 이어질수록 뜨거워지는 색
+  const MAX_PARTICLES = 420;
   const FONT = '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
   const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -46,7 +48,7 @@
       this.tweens = []; this.timers = [];
       this.dice = new Map();
       this.particles = []; this.fx = []; this.texts = [];
-      this.shake = 0;
+      this.shake = 0; this.heat = 0; this.heatColor = COLORS[0];
       this.selected = null; this.cursor = null; this.hint = null; this.aiming = false;
       this.u = 60;
       this.img = {};
@@ -62,6 +64,9 @@
       });
       this.glow = this.makeGlow();
       this.shadow = this.makeShadow();
+      // 색마다 미리 그려 두고 이미지로만 찍는다. 매 프레임 그라디언트를 만들면 폰에서 느리다.
+      this.tint = {};
+      for (const c of [...COLORS, ...HEAT, '#ffffff']) if (!this.tint[c]) this.tint[c] = this.makeTint(c);
       return Promise.all([get('dice', 'assets/dice.webp'), get('tray', 'assets/tray.webp')]);
     }
 
@@ -75,6 +80,20 @@
       this.u = this.canvas.width / W;
       this.cssU = w / W;
       this.ctx.imageSmoothingQuality = 'high';
+    }
+
+    colorOf(v) { return COLORS[v] || COLORS[0]; }
+    celebrate(str) {
+      const mid = (COLS - 1) / 2;
+      this.add('rays', mid, 3, 1500, { color: COLORS[0], R: 4.5 });
+      this.text(str, mid, 3.2, COLORS[0], 0.95, 1500);
+      this.sparkle(mid, 3, COLORS[0], 18, 8); this.confetti(90);
+    }
+
+    // 칸 → 화면 좌표
+    clientOf(p) {
+      const b = this.canvas.getBoundingClientRect();
+      return { x: b.left + (EDGE + p.c + 0.5) * this.cssU, y: b.top + (EDGE + p.r + 0.5) * this.cssU };
     }
 
     // 화면 좌표 → 칸
@@ -91,6 +110,26 @@
       gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,240,200,.55)'); gr.addColorStop(1, 'rgba(255,220,150,0)');
       g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
       return c;
+    }
+    // 한 색의 빛 덩어리, 네 갈래 반짝이, 충격파 고리
+    makeTint(color) {
+      const make = draw => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.translate(64, 64); draw(g); return c; };
+      const fade = (g, x, y, z, stops) => { const gr = g.createRadialGradient(x, y, 0, x, y, z); stops.forEach(([p, k]) => gr.addColorStop(p, k)); return gr; };
+      return {
+        glow: make(g => { g.fillStyle = fade(g, 0, 0, 64, [[0, '#ffffff'], [0.16, color], [0.5, color + '66'], [1, color + '00']]); g.fillRect(-64, -64, 128, 128); }),
+        spark: make(g => {
+          g.fillStyle = fade(g, 0, 0, 34, [[0, color + 'cc'], [1, color + '00']]); g.fillRect(-64, -64, 128, 128);
+          g.fillStyle = fade(g, 0, 0, 62, [[0, '#ffffff'], [0.35, '#ffffff'], [1, color]]);
+          g.beginPath();
+          for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, z = i % 2 ? 9 : 62; g.lineTo(Math.cos(a) * z, Math.sin(a) * z); }
+          g.fill();
+        }),
+        ring: make(g => {
+          g.shadowColor = color; g.shadowBlur = 12; g.strokeStyle = color; g.lineWidth = 7;
+          g.beginPath(); g.arc(0, 0, 48, 0, 7); g.stroke();
+          g.shadowBlur = 0; g.strokeStyle = '#ffffff'; g.lineWidth = 2.5; g.beginPath(); g.arc(0, 0, 48, 0, 7); g.stroke();
+        })
+      };
     }
     makeShadow() {
       const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -129,12 +168,15 @@
       done.forEach(tw => tw.res());
       const s = dt / 1000;
       for (const p of this.particles) {
-        p.life -= s; p.vy += p.g * s; p.x += p.vx * s; p.y += p.vy * s; p.rot += p.vr * s;
+        p.life -= s; p.vy += p.g * s;
+        if (p.drag) { const k = Math.exp(-p.drag * s); p.vx *= k; p.vy *= k; }
+        p.x += p.vx * s; p.y += p.vy * s; p.rot += p.vr * s;
       }
       this.particles = this.particles.filter(p => p.life > 0);
       this.fx = this.fx.filter(f => this.now < f.t0 + f.ms);
       this.texts = this.texts.filter(f => this.now < f.t0 + f.ms);
       this.shake = Math.max(0, this.shake - dt / 260);
+      this.heat = Math.max(0, this.heat - dt / 1100);
     }
 
     frame(t) {
@@ -225,7 +267,7 @@
       const lead = st.groups.length ? 170 * fast : 0;
       for (const g of st.groups) {
         const run = g.kind === 'run';
-        this.fx.push({ kind: 'link', g, t0: this.now, ms: lead + (run ? 90 * g.len : 90) });
+        this.fx.push({ kind: 'link', g, t0: this.now, ms: lead + (run ? 90 * g.len : 90), sweep: lead * 0.9, colors: [COLORS[run ? 0 : g.cells[0].v], COLORS[run ? 2 : g.cells[0].v]] });
         const order = run ? g.cells.slice().sort((a, b) => a.v - b.v) : g.cells;
         order.forEach((p, i) => {
           const t = lead + (run ? i * 75 * fast : 0);
@@ -234,17 +276,27 @@
           else if (i === 0) this.after(t, () => { Sfx.pop(pitch); Sfx.pop(pitch + 2); });
         });
         const mid = g.cells.reduce((m, p) => ({ x: m.x + p.c / g.len, y: m.y + p.r / g.len }), { x: 0, y: 0 });
+        if (!run) this.after(lead, () => this.add('ring', mid.x, mid.y, 420, { color: COLORS[g.cells[0].v], R: 0.9 + g.len * 0.45 }));
         this.after(lead + 60, () => this.text('+' + g.score.toLocaleString(), mid.x, mid.y, COLORS[run ? 0 : g.cells[0].v], 0.42 + Math.min(0.3, g.score / 3000)));
       }
 
-      if (st.chain >= 2) this.after(lead * 0.5, () => this.text(st.chain + '연쇄!', (COLS - 1) / 2, 1.2, '#fff', 0.72 + Math.min(0.5, st.chain * 0.06), 900));
-      if (st.jackpot) this.after(lead, () => { this.text('풀 스트레이트!', (COLS - 1) / 2, 3.2, COLORS[0], 0.95, 1500); this.shake = 1; });
+      if (st.chain >= 2) this.after(lead * 0.5, () => {
+        const color = HEAT[Math.min(st.chain, HEAT.length - 1)], mid = (COLS - 1) / 2;
+        this.heat = Math.min(1, 0.4 + st.chain * 0.12); this.heatColor = color;
+        this.add('rays', mid, 1, 900, { color, R: 2.2 + Math.min(1.6, st.chain * 0.2) });
+        this.text(st.chain + '연쇄!', mid, 1.2, color, 0.8 + Math.min(0.55, st.chain * 0.07), 900);
+        this.sparkle(mid, 1, color, 4 + Math.min(10, st.chain * 2), 5);
+      });
+      if (st.jackpot) this.after(lead, () => {
+        this.add('rays', (COLS - 1) / 2, 3, 1500, { color: COLORS[0], R: 5 });
+        this.text('풀 스트레이트!', (COLS - 1) / 2, 3.2, COLORS[0], 0.95, 1500); this.bump(1); this.confetti(60);
+      });
       this.after(lead + 60, () => onScore(st));
 
       for (const x of st.transforms) this.after(x.t * 1000, () => {
         const s = this.dice.get(x.die.id);
         if (!s) return;
-        s.sp = x.sp; s.flash = 1; this.tween(s, { flash: 0 }, 260); Sfx.pop(Math.round(x.t * 14));
+        s.sp = x.sp; s.flash = 1; this.tween(s, { flash: 0 }, 260); this.sparkle(s.x, s.y, COLORS[s.v], 4, 3); Sfx.pop(Math.round(x.t * 14));
       });
       for (const f of st.fires) this.after(lead + f.t * 1000, () => this.fire(f));
 
@@ -260,7 +312,7 @@
         s.scale = 0; s.flash = 1;
         const t = (at.get(key(x)) || lead) + 90;
         end = Math.max(end, t);
-        this.after(t, () => Sfx.make());
+        this.after(t, () => { Sfx.make(); this.add('ring', x.c, x.r, 460, { color: COLORS[0], R: 1.5 }); this.sparkle(x.c, x.r, COLORS[0], 9, 4.5); });
         this.tween(s, { scale: 1 }, 240, { delay: t, ease: Ease.back });
         this.tween(s, { flash: 0 }, 380, { delay: t });
       }
@@ -285,33 +337,79 @@
     }
 
     pop(s) {
-      this.burst(s.x, s.y, COLORS[s.v], s.sp ? 16 : 9);
-      s.flash = 1;
-      this.tween(s, { scale: 1.16 }, 60).then(() => this.tween(s, { scale: 0, alpha: 0.2 }, 120, { ease: Ease.lin }))
+      this.burst(s.x, s.y, COLORS[s.v], s.sp ? 16 : 10);
+      s.flash = 0.7;
+      this.tween(s, { scale: 1.26, tilt: s.id % 2 ? 0.16 : -0.16 }, 65)
+        .then(() => this.tween(s, { scale: 0, alpha: 0.2, tilt: s.id % 2 ? -0.9 : 0.9, flash: 0 }, 130, { ease: Ease.lin }))
         .then(() => this.dice.delete(s.id));
     }
 
-    burst(x, y, color, n) {
+    add(kind, x, y, ms, extra) { this.fx.push(Object.assign({ kind, x, y, t0: this.now, ms }, extra)); }
+
+    // 입자가 이미 많으면 줄여서, 판 전체가 터져도 느려지지 않게 한다
+    room(n) {
       if (calm) n = Math.ceil(n / 3);
-      this.fx.push({ kind: 'puff', x, y, t0: this.now, ms: 260 });
+      return Math.min(MAX_PARTICLES - this.particles.length, this.particles.length > MAX_PARTICLES / 2 ? Math.ceil(n / 2) : n);
+    }
+
+    // 주사위 하나가 터진다: 빛 + 충격파 + 작은 주사위 조각 + 반짝이
+    burst(x, y, color, n) {
+      this.add('puff', x, y, 340, { color });
+      if (!calm) this.add('ring', x, y, 320, { color, R: 0.95 });
+      n = this.room(n);
       for (let i = 0; i < n; i++) {
-        const a = Math.random() * Math.PI * 2, v = 1.5 + Math.random() * 4.5;
+        const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 5, chip = i % 5 < 3;
         this.particles.push({
-          x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 2, g: 13, rot: a, vr: (Math.random() - 0.5) * 14,
-          size: 0.05 + Math.random() * 0.09, color: i % 3 ? color : '#fff', pip: i % 3 === 0,
-          life: 0.4 + Math.random() * 0.35, max: 0.75
+          kind: chip ? 'chip' : 'dot', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 2.6, g: 14, rot: a, vr: (Math.random() - 0.5) * 16,
+          size: chip ? 0.11 + Math.random() * 0.12 : 0.05 + Math.random() * 0.05, color: chip ? color : '#ffffff', life: 0.45 + Math.random() * 0.4, max: 0.85
+        });
+      }
+      this.sparkle(x, y, color, Math.ceil(n * 0.6), 4.2);
+    }
+    sparkle(x, y, color, n, speed) {
+      n = this.room(n);
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, v = speed * (0.35 + Math.random());
+        this.particles.push({
+          kind: 'spark', x: x + Math.cos(a) * 0.15, y: y + Math.sin(a) * 0.15, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 1.5, drag: 3.2, rot: Math.random() * 0.8, vr: (Math.random() - 0.5) * 3,
+          size: 0.24 + Math.random() * 0.3, color, life: 0.4 + Math.random() * 0.55, max: 0.95
         });
       }
     }
+    // 판 위에서 색종이가 흩날린다
+    confetti(n) {
+      n = this.room(n);
+      for (let i = 0; i < n; i++) this.particles.push({
+        kind: 'conf', x: Math.random() * COLS - 0.5, y: -0.6 - Math.random() * 2.5, vx: (Math.random() - 0.5) * 3, vy: 1 + Math.random() * 3, g: 5, drag: 1.1,
+        rot: Math.random() * 6, vr: (Math.random() - 0.5) * 9, size: 0.16 + Math.random() * 0.12, color: COLORS[1 + i % 7], life: 1.5 + Math.random() * 1.1, max: 2.6
+      });
+    }
 
     fire(f) {
-      const add = (kind, ms, extra) => this.fx.push(Object.assign({ kind, x: f.c, y: f.r, t0: this.now, ms }, extra));
-      if (f.type === 'row' || f.type === 'col') { add('beam', 380, { dir: f.type }); Sfx.line(); this.bump(0.3); }
-      else if (f.type === 'bomb') { add('ring', 420, { R: (f.radius || 1) + 0.9 }); Sfx.bomb(); this.bump(f.radius ? 0.9 : 0.55); }
-      else if (f.type === 'all') { add('ring', 900, { R: 9 }); Sfx.bomb(); Sfx.star(); this.bump(1.1); }
-      else if (f.type === 'star') {
+      const add = (kind, ms, extra) => this.add(kind, f.c, f.r, ms, extra), color = COLORS[f.v || 0];
+      if (f.type === 'row' || f.type === 'col') {
+        add('beam', 460, { dir: f.type }); Sfx.line(); this.bump(0.35);
+        // 빛줄기가 지나간 자리에 불꽃이 남는다
+        const row = f.type === 'row', at = row ? f.c : f.r;
+        for (let i = 0; i < (row ? COLS : ROWS); i++) this.after(Math.abs(i - at) * 22, () => this.sparkle(row ? i : f.c, row ? f.r : i, COLORS[i % 2 ? 0 : 2], 2, 3.4));
+      } else if (f.type === 'bomb') {
+        const R = (f.radius || 1) + 0.9;
+        add('blast', 420, { R }); add('ring', 460, { R: R * 1.15, color: COLORS[0] }); this.after(70, () => add('ring', 460, { R: R * 0.9, color: COLORS[2] }));
+        this.sparkle(f.c, f.r, COLORS[0], 12, R * 5); this.sparkle(f.c, f.r, COLORS[2], 12, R * 4);
+        Sfx.bomb(); this.bump(f.radius ? 0.9 : 0.55);
+      } else if (f.type === 'all') {
+        add('blast', 900, { R: 9 });
+        [0, 6, 5, 4, 3].forEach((v, i) => this.after(i * 90, () => add('ring', 900, { R: 9, color: COLORS[v] })));
+        this.confetti(70); this.heat = 1; this.heatColor = COLORS[0];
+        Sfx.bomb(); Sfx.star(); this.bump(1.1);
+      } else if (f.type === 'star') {
         Sfx.star(); this.bump(0.3);
-        for (const p of f.targets) add('bolt', (p.t - f.t) * 1000 + 160, { tx: p.c, ty: p.r, v: f.v, hit: (p.t - f.t) * 1000 });
+        add('rays', 700, { color, R: 2.4 }); add('ring', 500, { color, R: 2 });
+        for (const p of f.targets) {
+          const hit = (p.t - f.t) * 1000;
+          add('bolt', hit + 200, { tx: p.c, ty: p.r, color, hit, seed: p.r * 7 + p.c });
+          this.after(hit, () => this.sparkle(p.c, p.r, color, 3, 3));
+        }
       }
     }
     bump(n) { if (!calm) this.shake = Math.min(1.2, Math.max(this.shake, n)); }
@@ -337,6 +435,7 @@
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         g.beginPath(); g.roundRect(c + 0.035, r + 0.035, 0.93, 0.93, 0.16); g.fill();
       }
+      if (this.heat > 0.01) this.drawHeat(g);
       if (this.cursor) this.frameCell(g, this.cursor, 'rgba(255,255,255,.55)', 0.035);
       if (this.selected) this.frameCell(g, this.selected, '#ffd65c', 0.06);
 
@@ -385,9 +484,14 @@
         g.globalCompositeOperation = 'source-over';
         g.globalAlpha = s.alpha;
       }
+      if (s.sp && !calm) {      // 특수 주사위 둘레를 도는 반짝이
+        const a = this.now / 520 + s.id, z = 0.2 + 0.16 * Math.abs(Math.sin(this.now / 210 + s.id));
+        s.glint = [Math.cos(a) * 0.46, Math.sin(a) * 0.46, z];
+      }
       const row = s.v ? s.v - 1 : STAR_ROW, fr = ((Math.round(s.rot) % FRAMES) + FRAMES) % FRAMES;
       g.drawImage(this.img.dice, fr * CELL, row * CELL, CELL, CELL, -DIE / 2, -DIE / 2, DIE, DIE);
       if (s.sp && s.sp !== 'star' && fr === 0) this.drawBadge(g, s.sp, pulse);
+      if (s.sp && s.glint) { const [x, y, z] = s.glint; g.drawImage(this.tint[COLORS[0]].spark, x - z / 2, y - z / 2, z, z); }
       if (s.flash > 0.01) {
         g.globalAlpha = s.flash * 0.75 * s.alpha;
         g.fillStyle = '#fff';
@@ -413,53 +517,95 @@
       }
     }
 
+    // 연쇄 중에는 판 가장자리가 달아오른다
+    drawHeat(g) {
+      const im = this.tint[this.heatColor].glow, k = this.heat * (0.75 + 0.25 * Math.sin(this.now / 70));
+      g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = k * 0.8;
+      g.drawImage(im, -2.2, -1, 3.4, ROWS + 2); g.drawImage(im, COLS - 1.2, -1, 3.4, ROWS + 2);
+      g.drawImage(im, -1, -2.2, COLS + 2, 3.4); g.drawImage(im, -1, ROWS - 1.2, COLS + 2, 3.4);
+      g.restore();
+    }
+
     drawLink(g, f) {
-      const p = (this.now - f.t0) / f.ms, a = f.g.cells[0], b = f.g.cells[f.g.len - 1];
-      const run = f.g.kind === 'run';
+      const t = this.now - f.t0, p = t / f.ms, a = f.g.cells[0], b = f.g.cells[f.g.len - 1];
+      const x = a.c + 0.01, y = a.r + 0.01, w = b.c - a.c + 0.98, h = b.r - a.r + 0.98, tall = h > w;
       g.save();
       g.globalAlpha = Math.min(1, (1 - p) * 2.5);
-      g.lineWidth = 0.075; g.strokeStyle = run ? '#ffd65c' : '#fff';
-      g.beginPath(); g.roundRect(a.c + 0.01, a.r + 0.01, b.c - a.c + 0.98, b.r - a.r + 0.98, 0.22); g.stroke();
+      const gr = g.createLinearGradient(x, y, tall ? x : x + w, tall ? y + h : y);
+      gr.addColorStop(0, f.colors[0]); gr.addColorStop(0.5, '#ffffff'); gr.addColorStop(1, f.colors[1]);
+      g.beginPath(); g.roundRect(x, y, w, h, 0.22);
+      g.lineWidth = 0.17; g.strokeStyle = f.colors[0] + '66'; g.stroke();
+      g.lineWidth = 0.08; g.strokeStyle = gr; g.stroke();
+      // 빛이 이어진 방향으로 훑고 지나간다
+      const q = Math.min(1.15, t / f.sweep) * 1.2 - 0.1;
+      g.clip(); g.globalCompositeOperation = 'lighter'; g.globalAlpha *= 0.85;
+      const z = 1.5, cx = tall ? x + w / 2 : x + w * q, cy = tall ? y + h * q : y + h / 2;
+      g.drawImage(this.tint[f.colors[0]].glow, cx - (tall ? z : z * 0.45), cy - (tall ? z * 0.45 : z), tall ? z * 2 : z * 0.9, tall ? z * 0.9 : z * 2);
       g.restore();
     }
 
     drawFx(g, f) {
       const p = (this.now - f.t0) / f.ms, x = f.x + 0.5, y = f.y + 0.5;
+      const put = (im, z) => g.drawImage(im, x - z, y - z, z * 2, z * 2);
       g.save();
       g.globalCompositeOperation = 'lighter';
       if (f.kind === 'puff') {
-        g.globalAlpha = (1 - p) * 0.8;
-        const z = 0.8 + p * 1.1;
-        g.drawImage(this.glow, x - z / 2, y - z / 2, z, z);
+        g.globalAlpha = (1 - p) * 0.95;
+        put(this.tint[f.color].glow, 0.6 + Ease.out(p) * 0.75);
+      } else if (f.kind === 'ring') {
+        g.globalAlpha = (1 - p) ** 1.3;
+        put(this.tint[f.color].ring, (0.25 + Ease.out(p) * f.R) * 1.33);     // 고리는 그림의 3/4 지점에 있다
+      } else if (f.kind === 'blast') {
+        const R = f.R * (0.5 + 0.7 * Ease.out(p));
+        g.globalAlpha = (1 - p) * (calm ? 0.3 : f.R > 4 ? 0.4 : 0.9);      // 판 전체를 덮을 때는 눈부시지 않게
+        put(this.tint[COLORS[2]].glow, R * 1.2); put(this.tint[COLORS[0]].glow, R * 0.75);
+      } else if (f.kind === 'rays') {
+        const im = this.tint[f.color].glow, R = f.R * Ease.out(Math.min(1, p * 3));
+        g.translate(x, y); g.rotate(this.now / 1600);
+        g.globalAlpha = Math.min(1, (1 - p) * 1.6) * 0.85;
+        for (let i = 0; i < 6; i++) { g.drawImage(im, -R, -R * 0.13, R * 2, R * 0.26); g.rotate(Math.PI / 6); }
       } else if (f.kind === 'beam') {
         g.translate(x, y); if (f.dir === 'col') g.rotate(Math.PI / 2);
-        const reach = Ease.out(Math.min(1, p * 1.8)) * 8, thick = 0.75 * (1 - p);
+        const reach = Ease.out(Math.min(1, p * 1.8)) * 8, thick = 1 - p;
         g.globalAlpha = 1 - p * p;
-        g.drawImage(this.glow, 0, 0, 128, 128, -reach, -thick, reach * 2, thick * 2);
-        g.fillStyle = '#fff7dc'; g.fillRect(-reach, -thick * 0.16, reach * 2, thick * 0.32);
-      } else if (f.kind === 'ring') {
-        const R = f.R * Ease.out(p);
-        g.globalAlpha = 1 - p;
-        g.drawImage(this.glow, x - R, y - R, R * 2, R * 2);
-        g.strokeStyle = '#ffe2a0'; g.lineWidth = 0.28 * (1 - p) + 0.01;
-        g.beginPath(); g.arc(x, y, R, 0, 7); g.stroke();
+        g.drawImage(this.tint[COLORS[2]].glow, -reach, -thick, reach * 2, thick * 2);
+        g.drawImage(this.tint[COLORS[0]].glow, -reach, -thick * 0.55, reach * 2, thick * 1.1);
+        g.fillStyle = '#fff7dc'; g.fillRect(-reach, -thick * 0.1, reach * 2, thick * 0.2);
+        const e = 0.9 * thick; for (const k of [-reach, reach]) g.drawImage(this.tint[COLORS[0]].spark, k - e, -e, e * 2, e * 2);
       } else if (f.kind === 'bolt') {
-        const q = Math.min(1, (this.now - f.t0) / f.hit), e = Ease.out(q);
-        const tx = x + (f.tx + 0.5 - x) * e, ty = y + (f.ty + 0.5 - y) * e;
-        g.globalAlpha = (1 - p) * 0.9; g.strokeStyle = COLORS[f.v || 0]; g.lineWidth = 0.09; g.lineCap = 'round';
-        g.beginPath(); g.moveTo(x + (tx - x) * 0.35, y + (ty - y) * 0.35); g.lineTo(tx, ty); g.stroke();
-        g.globalAlpha = 1 - p; g.drawImage(this.glow, tx - 0.35, ty - 0.35, 0.7, 0.7);
+        // 지그재그 번개. 45ms 마다 모양이 바뀐다.
+        const q = Ease.out(Math.min(1, (this.now - f.t0) / f.hit)), dx = (f.tx + 0.5 - x) * q, dy = (f.ty + 0.5 - y) * q, len = Math.hypot(dx, dy) || 1;
+        const n = Math.max(2, Math.round(len * 1.6)), beat = Math.floor(this.now / 45);
+        g.beginPath(); g.moveTo(x, y);
+        for (let i = 1; i <= n; i++) {
+          const k = i / n, j = i < n ? Math.sin((i * 12.9 + beat * 7.3 + f.seed) * 43.7) * 0.2 : 0;
+          g.lineTo(x + dx * k - dy / len * j, y + dy * k + dx / len * j);
+        }
+        g.lineCap = g.lineJoin = 'round';
+        g.globalAlpha = (1 - p) * 0.5; g.strokeStyle = f.color; g.lineWidth = 0.2; g.stroke();
+        g.globalAlpha = 1 - p; g.strokeStyle = '#ffffff'; g.lineWidth = 0.05; g.stroke();
+        g.drawImage(this.tint[f.color].glow, x + dx - 0.6, y + dy - 0.6, 1.2, 1.2);
       }
       g.restore();
     }
 
     drawParticles(g) {
       for (const p of this.particles) {
-        g.globalAlpha = Math.min(1, p.life / p.max * 1.8);
-        g.fillStyle = p.color;
-        const x = p.x + 0.5, y = p.y + 0.5;
-        if (p.pip) { g.beginPath(); g.arc(x, y, p.size * 0.6, 0, 7); g.fill(); }
-        else { g.save(); g.translate(x, y); g.rotate(p.rot); g.fillRect(-p.size / 2, -p.size / 2, p.size, p.size); g.restore(); }
+        const k = p.life / p.max, x = p.x + 0.5, y = p.y + 0.5, z = p.size;
+        g.globalAlpha = Math.min(1, k * 2);
+        if (p.kind === 'dot') { g.fillStyle = p.color; g.beginPath(); g.arc(x, y, z, 0, 7); g.fill(); continue; }
+        g.save(); g.translate(x, y); g.rotate(p.rot);
+        if (p.kind === 'spark') {
+          const w = z * Math.min(1, k * 1.8) * (0.8 + 0.2 * Math.sin(this.now / 45 + p.rot * 9));
+          g.globalCompositeOperation = 'lighter';
+          g.drawImage(this.tint[p.color].spark, -w, -w, w * 2, w * 2);
+        } else if (p.kind === 'conf') {
+          g.scale(1, Math.cos(this.now / 110 + p.vr * 5)); g.fillStyle = p.color; g.fillRect(-z / 2, -z / 3, z, z / 1.5);
+        } else {      // 눈이 하나 찍힌 작은 주사위 조각
+          g.fillStyle = p.color; g.fillRect(-z / 2, -z / 2, z, z);
+          g.fillStyle = 'rgba(255,255,255,.9)'; g.fillRect(-z * 0.16, -z * 0.16, z * 0.32, z * 0.32);
+        }
+        g.restore();
       }
       g.globalAlpha = 1;
     }
@@ -475,7 +621,9 @@
       g.scale(t.size / 100 * pop, t.size / 100 * pop);
       g.globalAlpha = Math.min(1, (1 - p) * 3);
       g.lineJoin = 'round'; g.lineWidth = 22; g.strokeStyle = '#141c30'; g.strokeText(t.str, 0, 0);
-      g.fillStyle = t.color; g.fillText(t.str, 0, 0);
+      const gr = g.createLinearGradient(0, -42, 0, 42);
+      gr.addColorStop(0.1, '#ffffff'); gr.addColorStop(0.75, t.color);
+      g.fillStyle = gr; g.fillText(t.str, 0, 0);
       g.restore();
     }
   }
