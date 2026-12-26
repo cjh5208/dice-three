@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ead9b8">
+<meta name="build" content="c37b7e266b">
+<title>주사위 셋</title>
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="주사위 셋">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="icon" type="image/png" href="assets/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<main id="play" class="play" hidden>
+  <section class="pad" aria-label="게임 현황">
+    <div class="pad-stage"><button id="btnHome" class="link">처음으로</button><b id="stageNo"></b></div>
+    <ul id="goals" class="goals" aria-label="목표"></ul>
+    <div class="pad-moves"><span>남은 수</span><b id="moves"></b></div>
+    <div class="pad-score"><span>점수</span><b id="score">0</b></div>
+  </section>
+
+  <div id="boardWrap" class="board-wrap">
+    <canvas id="board" tabindex="0" aria-label="주사위 판. 방향키로 이동, 스페이스로 고른 뒤 방향키로 교환"></canvas>
+  </div>
+
+  <section class="tools" aria-label="도구">
+    <button id="btnBump" class="tool"><strong>눈 +1</strong><em id="nBump"></em></button>
+    <button id="btnReroll" class="tool"><strong>전체 굴리기</strong><em id="nReroll"></em></button>
+    <button id="btnMute" class="tool small"></button>
+    <button id="btnHelp" class="tool small">규칙</button>
+  </section>
+  <p id="tip" class="tip" role="status" aria-live="polite"></p>
+</main>
+
+<section id="title" class="title">
+  <img src="assets/hero.webp" alt="" width="760" height="760">
+  <h1>주사위 셋</h1>
+  <p>같은 눈 셋, 이어지는 눈 셋을 모아 터트리세요.</p>
+  <div class="picker">
+    <button id="prevStage" aria-label="이전 스테이지">‹</button>
+    <div><b id="pickNo"></b><small id="pickFaces"></small><span id="pickStars"></span></div>
+    <button id="nextStage" aria-label="다음 스테이지">›</button>
+  </div>
+  <button id="btnStart" class="primary" disabled>불러오는 중</button>
+  <div>
+    <button id="btnHelp2" class="link">규칙 보기</button>
+    <button id="btnInstall" class="link" hidden>홈 화면에 설치</button>
+  </div>
+</section>
+
+<dialog id="help" class="card">
+  <h2>규칙</h2>
+  <p>이웃한 주사위 둘을 밀어서 바꾸세요. 가로나 세로로 아래처럼 놓이면 터집니다.</p>
+  <dl class="rules">
+    <div><dt data-dice="4 4 4"></dt><dd><b>트리플</b> 같은 눈이 3개 이상</dd></div>
+    <div><dt data-dice="3 4 5"></dt><dd><b>스트레이트</b> 1씩 이어지는 눈이 3개 이상. 5 4 3처럼 거꾸로도 됩니다.</dd></div>
+  </dl>
+  <h3>한 번에 더 많이 이으면</h3>
+  <dl class="rules slim">
+    <div><dt data-dice="2:row"></dt><dd><b>4개</b> 한 줄을 지우는 라인 주사위</dd></div>
+    <div><dt data-dice="5:bomb"></dt><dd><b>가로와 세로가 겹치면</b> 주변을 지우는 폭탄 주사위</dd></div>
+    <div><dt data-dice="0:star"></dt><dd><b>5개 이상</b> 바꾼 숫자를 모두 지우는 별 주사위</dd></div>
+    <div><dt data-dice="1 2 3 4 5 6"></dt><dd><b>6개를 이으면</b> 판 전체가 터집니다.</dd></div>
+  </dl>
+  <p>특수 주사위 둘을 서로 바꾸면 더 크게 터집니다. 점수는 터진 눈의 합으로 매기니 큰 눈일수록 유리합니다.</p>
+  <p>20스테이지를 넘을 때마다 7, 8, 9가 차례로 나옵니다.</p>
+  <button class="primary" data-close>닫기</button>
+</dialog>
+
+<dialog id="newFace" class="card">
+  <h2 id="nfTitle"></h2>
+  <div id="nfDie" class="dice-row"></div>
+  <p>이제 이 주사위도 나옵니다. 숫자가 늘어 매치가 드물어지지만, 목표는 그만큼 줄었습니다.</p>
+  <div id="nfRun" class="dice-row"></div>
+  <button class="primary" data-close>시작</button>
+</dialog>
+
+<dialog id="iosInstall" class="card">
+  <h2>홈 화면에 설치</h2>
+  <p>사파리의 공유 버튼을 누른 뒤 <b>홈 화면에 추가</b>를 고르세요. 앱처럼 전체 화면으로 열립니다.</p>
+  <button class="primary" data-close>닫기</button>
+</dialog>
+
+<dialog id="result" class="card result">
+  <h2 id="resTitle"></h2>
+  <div id="resStars" class="stars"></div>
+  <p id="resText"></p>
+  <button id="resMain" class="primary"></button>
+  <button id="resHome" class="link">처음으로</button>
+</dialog>
+
+<script src="js/core.js"></script>
+<script src="js/stages.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/view.js"></script>
+<script src="js/game.js"></script>
+<script src="js/pwa.js"></script>
+</body>
+</html>
