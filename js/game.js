@@ -78,13 +78,21 @@
 
   // 목표에 보탬이 된 주사위가 빛이 되어 위쪽 목표로 날아간다
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function goalSources(g, x) {
+    if (g.type === 'face') return x.cleared.filter(c => c.die.v === g.v);
+    if (g.type === 'special') return x.jackpot ? [...x.created, x.groups.find(k => k.kind === 'run' && k.len >= 6).cells[2]] : x.created;
+    if (g.type !== 'score') return x.groups.filter(k => k.kind === g.type).flatMap(k => k.cells);
+    // 점수: 매치마다 하나씩, 특수 주사위로 터진 곳에서는 고르게 몇 개
+    const matched = new Set(x.groups.flatMap(k => k.cells.map(p => p.r * COLS + p.c)));
+    const blown = x.cleared.filter(p => !matched.has(p.r * COLS + p.c)), n = Math.min(blown.length, Math.max(2, 6 - x.groups.length));
+    return [...x.groups.slice(0, 4).map(k => k.cells[1]), ...Array.from({ length: n }, (_, i) => blown[Math.floor(i * blown.length / n)])];
+  }
   function flyToGoals(x, before) {
     if (still || !document.body.animate) return;
     st.goals.forEach((g, i) => {
       if (before[i] <= 0 || !progress(g, x)) return;
       const li = $('goals').children[i], b = li.getBoundingClientRect(), tx = b.left + b.width / 2, ty = b.top + b.height / 2;
-      const from = g.type === 'face' ? x.cleared.filter(c => c.die.v === g.v) : g.type === 'special' ? x.created
-        : x.groups.filter(k => g.type === 'score' || k.kind === g.type).flatMap(k => g.type === 'score' ? [k.cells[1]] : k.cells);
+      const from = goalSources(g, x);
       from.slice(0, 6).forEach((p, k) => {
         const o = document.createElement('i'), a = view.clientOf(p), v = g.type === 'score' ? 0 : p.v || (p.die ? p.die.v : 0);
         o.className = 'orb'; o.style.setProperty('--c', view.colorOf(v));

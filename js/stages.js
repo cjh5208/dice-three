@@ -59,7 +59,8 @@
       case 'face': return step.collected[goal.v];
       case 'run': return step.run;
       case 'same': return step.same;
-      case 'special': return step.created.length;
+      // 풀 스트레이트는 특수 주사위 대신 판 전체를 터트리므로 하나 만든 것으로 쳐 준다
+      case 'special': return step.created.length + (step.jackpot ? 1 : 0);
     }
     return 0;
   }
