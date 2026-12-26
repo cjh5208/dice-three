@@ -62,18 +62,19 @@
   }
 
   /* ---------- 배경음악 ----------
-   * 스트레이트(미파솔 = 3 4 5도)와 트리플(파파파 = 4 4 4도)을 가락의 씨앗으로 삼은 16마디 곡.
-   * 한 마디는 8분음표 8칸, 숫자는 MIDI 음높이, 0 은 쉼표. 두 번째 반복은 음색을 바꿔 덜 지루하게 한다.
+   * 스트레이트(미파솔 = 3 4 5도)와 트리플(파파파 솔솔솔)을 가락의 씨앗으로 삼은 16마디 댄스곡.
+   * 한 마디는 8분음표 8칸, 숫자는 MIDI 음높이, 0 은 쉼표. 두 바퀴가 한 곡이고,
+   * 둘째 바퀴는 처음 네 마디에서 북을 뺐다가 다시 터뜨리고 반짝이는 분산화음을 얹는다.
    */
-  const BGM_VOL = 0.55, BPM = 106, EIGHTH = 30 / BPM, SWING = 0.16;
+  const BGM_VOL = 0.36, BPM = 140, EIGHTH = 30 / BPM;
   const TUNE = [
-    [76, 77, 79, 0, 0, 79, 0, 76], [72, 74, 76, 0, 0, 76, 0, 0], [77, 0, 77, 0, 77, 0, 81, 0], [79, 77, 76, 0, 74, 0, 0, 0],
-    [76, 77, 79, 0, 0, 84, 0, 79], [81, 0, 79, 0, 76, 0, 0, 0], [77, 76, 74, 0, 71, 72, 74, 0], [72, 0, 0, 0, 67, 0, 72, 0],
-    [81, 0, 0, 84, 0, 81, 0, 0], [79, 0, 0, 83, 0, 79, 0, 0], [77, 79, 81, 0, 77, 0, 74, 0], [76, 0, 79, 0, 0, 0, 0, 0],
-    [81, 0, 81, 0, 81, 0, 84, 0], [83, 81, 79, 0, 76, 0, 0, 0], [74, 76, 77, 0, 81, 0, 77, 0], [79, 0, 77, 0, 74, 0, 71, 0]
+    [76, 77, 79, 0, 79, 0, 76, 79], [83, 0, 0, 81, 0, 79, 0, 74], [72, 74, 76, 0, 76, 0, 72, 76], [81, 0, 0, 79, 0, 77, 0, 0],
+    [76, 77, 79, 0, 79, 0, 84, 0], [83, 0, 81, 83, 0, 79, 0, 74], [77, 77, 77, 0, 79, 79, 79, 0], [84, 0, 0, 79, 84, 0, 0, 0],
+    [81, 0, 81, 0, 81, 84, 0, 81], [83, 0, 83, 0, 83, 86, 0, 83], [79, 0, 0, 83, 0, 79, 0, 76], [84, 83, 81, 0, 76, 0, 81, 0],
+    [77, 79, 81, 0, 81, 0, 77, 81], [79, 81, 83, 0, 83, 0, 79, 83], [84, 0, 0, 83, 84, 0, 88, 0], [86, 0, 83, 0, 79, 0, 74, 0]
   ];
-  const C = [48, 64, 67, 72], Am = [45, 64, 69, 72], F = [41, 65, 69, 72], G = [43, 62, 67, 71], Dm = [50, 65, 69, 74], Em = [40, 64, 67, 71];
-  const CHORDS = [C, Am, F, G, C, Am, [Dm, G], C, F, Em, Dm, C, F, Em, Dm, G];     // [베이스, 화음...]
+  const C = [48, 64, 67, 72], Am = [45, 64, 69, 72], F = [41, 65, 69, 72], G = [43, 62, 67, 71], Em = [40, 64, 67, 71];
+  const CHORDS = [C, G, Am, F, C, G, [F, G], C, F, G, Em, Am, F, G, C, G];     // [베이스, 화음...]
   const LOOP = TUNE.length * 8 * 2;
   const hz = m => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -81,10 +82,17 @@
     const o = c.createOscillator(), g = c.createGain();
     o.type = type; o.frequency.value = hz(m);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(out);
     o.start(t); o.stop(t + dur + 0.02);
+  }
+  function kick(c, out, t) {
+    const o = c.createOscillator(), g = c.createGain();
+    o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(52, t + 0.09);
+    g.gain.setValueAtTime(0.6, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    o.connect(g); g.connect(out);
+    o.start(t); o.stop(t + 0.2);
   }
   function tick(c, out, buf, t, freq, dur, vol) {
     const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
@@ -95,18 +103,23 @@
   }
   // 8분음표 한 칸을 예약한다
   function step(c, out, buf, i, t) {
-    const bar = Math.floor(i / 8) % TUNE.length, k = i % 8, second = i >= LOOP / 2;
-    const at = t + (k % 2 ? EIGHTH * SWING : 0);
+    const bar = Math.floor(i / 8) % TUNE.length, k = i % 8, second = i >= LOOP / 2, half = t + EIGHTH / 2;
+    const calm = second && bar < 4, fill = (calm && bar === 3 || bar === 15) && k >= 4;
     const m = TUNE[bar][k];
     if (m) {
-      if (second) pluck(c, out, m, at, 0.5, 0.3, 'sine');
-      else { pluck(c, out, m, at, 0.42, 0.26, 'triangle'); pluck(c, out, m + 12, at, 0.12, 0.07, 'sine'); }
+      pluck(c, out, m, t, 0.3, 0.25, 'triangle');
+      pluck(c, out, m, t, 0.16, 0.05, 'square');
+      if (second && !calm) pluck(c, out, m + 12, t, 0.14, 0.06, 'sine');
     }
     const now = Array.isArray(CHORDS[bar][0]) ? CHORDS[bar][k < 4 ? 0 : 1] : CHORDS[bar];
-    if (k === 0 || k === 4) pluck(c, out, k === 4 && now === CHORDS[bar] ? now[0] + 7 : now[0], at, 0.42, 0.42, 'triangle');
-    if (k === 2 || k === 6 || k === 7) for (const n of now.slice(1)) pluck(c, out, n - 12, at, 0.16, k === 7 ? 0.05 : 0.085, 'triangle');
-    tick(c, out, buf, at, 6500, 0.035, k % 2 ? 0.05 : 0.09);
-    if (k === 2 || k === 6) tick(c, out, buf, at, 1700, 0.05, 0.28);     // 주사위 부딪히는 소리로 박자를 준다
+    if (!calm || k === 0) pluck(c, out, now[0] + (k % 2 ? 12 : 0), t, calm ? 0.6 : 0.19, 0.36, 'triangle');   // 옥타브로 튀는 베이스
+    if (k === 0 || k === 3 || k === 6) for (const n of now.slice(1)) pluck(c, out, n, t, 0.15, 0.06, 'triangle');
+    if (second) { pluck(c, out, now[1 + k % 3] + 12, t, 0.1, 0.045, 'sine'); pluck(c, out, now[1 + (k + 1) % 3] + 12, half, 0.1, 0.035, 'sine'); }
+    if (k % 2 === 0 && !calm) kick(c, out, t);
+    if (k === 2 || k === 6) { tick(c, out, buf, t, 1700, 0.11, 0.42); tick(c, out, buf, t, 3200, 0.07, 0.2); }     // 박수
+    tick(c, out, buf, t, 7500, k % 2 ? 0.08 : 0.03, k % 2 ? 0.16 : 0.08);
+    if (!calm) tick(c, out, buf, half, 7500, 0.025, 0.05);
+    if (fill) { const v = 0.1 + (k - 4) * 0.06; tick(c, out, buf, t, 2100, 0.06, v); tick(c, out, buf, half, 2100, 0.06, v + 0.03); }     // 주사위 굴리듯 몰아친다
   }
 
   let pos = 0, nextAt = 0, timer = 0;
