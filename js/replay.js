@@ -11,7 +11,7 @@
   const { Board, COLS, ROWS } = node ? require('./core.js') : root.DiceCore;
   const { stage, progress } = node ? require('./stages.js') : root.DiceStages;
 
-  const RULES = 1;
+  const RULES = 2;
   const BUMPS = 3, REROLLS = 1, FINALE_MAX = 8, SPARE_SCORE = 500;
   const DIRS = [[0, 1], [1, 0], [0, -1], [-1, 0]], BUMP = 300, REROLL = 400;
   const cell = p => p.r * COLS + p.c, at = i => ({ r: Math.floor(i / COLS), c: i % COLS });
@@ -34,7 +34,7 @@
    */
   function replay(n, seed, log, open) {
     if (!Number.isInteger(n) || n < 1 || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff || !Array.isArray(log)) return null;
-    const st = stage(n), board = new Board(seed, st.faces);
+    const st = stage(n), board = new Board(seed, st.blocks);
     if (log.length > st.moves + BUMPS + REROLLS) return null;
     let left = st.goals.map(g => g.n), moves = st.moves, score = 0, bumps = BUMPS, rerolls = REROLLS, state = 'play';
     for (let i = 0; i < log.length; i++) {

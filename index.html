@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ead9b8">
-<meta name="build" content="ce4a2b7261">
+<meta name="build" content="c42f2d9f52">
 <title>Dice Crush</title>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -18,7 +18,7 @@
 
 <main id="play" class="play" hidden>
   <section class="pad" aria-label="게임 현황">
-    <div class="pad-stage"><button id="btnHome" class="link">처음으로</button><b id="stageNo"></b></div>
+    <div class="pad-stage"><button id="btnHome" class="link">로비로 가기</button><b id="stageNo"></b></div>
     <ul id="goals" class="goals" aria-label="목표"></ul>
     <div class="pad-moves"><span>남은 수</span><b id="moves"></b></div>
     <div class="pad-score"><span>점수</span><b id="score">0</b></div>
@@ -38,11 +38,12 @@
 
 <section id="title" class="title">
   <div class="hero"><img src="assets/hero.webp" alt="" width="760" height="760"><i></i><i></i><i></i></div>
+  <canvas id="lobby" aria-hidden="true"></canvas>
   <h1 data-t="Dice Crush"><span>Dice Crush</span></h1>
   <p>같은 눈 셋, 이어지는 눈 셋을 모아 터트리세요.</p>
   <div class="picker">
     <button id="prevStage" aria-label="이전 스테이지">‹</button>
-    <div><b id="pickNo"></b><small id="pickFaces"></small><span id="pickStars"></span></div>
+    <div><b id="pickNo"></b><small id="pickBlocks" role="img"></small><span id="pickStars"></span></div>
     <button id="nextStage" aria-label="다음 스테이지">›</button>
   </div>
   <button id="btnStart" class="primary" disabled>불러오는 중</button>
@@ -79,15 +80,18 @@
     <div><dt data-dice="1 2 3 4 5 6"></dt><dd><b>6개를 이으면</b> 판 전체가 터집니다. 특수 주사위 만들기 목표에는 1개로 칩니다.</dd></div>
   </dl>
   <p>특수 주사위 둘을 서로 바꾸면 더 크게 터집니다. 점수는 터진 눈의 합으로 매기니 큰 눈일수록 유리합니다.</p>
-  <p>20스테이지를 넘을 때마다 7, 8, 9가 차례로 나옵니다.</p>
+  <h3>방해 주사위</h3>
+  <p>손으로 옮길 수 없는 주사위입니다. 특수 주사위로 터트려도 됩니다.</p>
+  <dl class="rules slim">
+    <div><dt data-dice="3::ice"></dt><dd><b>얼음 (21부터)</b> 옆에서 터트리면 녹아서 보통 주사위가 됩니다. 얼어 있을 때는 매치가 안 됩니다.</dd></div>
+    <div><dt data-dice="5::lock"></dt><dd><b>자물쇠 (41부터)</b> 매치가 됩니다. 옆의 주사위를 움직여 같이 터트리세요.</dd></div>
+    <div><dt data-dice="0::stone"></dt><dd><b>돌 (61부터)</b> 옆에서 두 번 터트리면 깨집니다.</dd></div>
+  </dl>
   <button class="primary" data-close>닫기</button>
 </dialog>
 
-<dialog id="newFace" class="card">
-  <h2 id="nfTitle"></h2>
-  <div id="nfDie" class="dice-row"></div>
-  <p>이제 이 주사위도 나옵니다. 숫자가 늘어 매치가 드물어지지만, 목표는 그만큼 줄었습니다.</p>
-  <div id="nfRun" class="dice-row"></div>
+<dialog id="newBlock" class="card">
+  <div id="nbList" class="new-blocks"></div>
   <button class="primary" data-close>시작</button>
 </dialog>
 
@@ -128,7 +132,7 @@
   <ol id="resRanks" class="ranks" hidden></ol>
   <p id="resNote" class="note" role="status"></p>
   <button id="resMain" class="primary" autofocus></button>
-  <button id="resHome" class="link">처음으로</button>
+  <button id="resHome" class="link">로비로 가기</button>
 </dialog>
 
 <script src="js/core.js"></script>
@@ -138,6 +142,7 @@
 <script src="js/online.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/view.js"></script>
+<script src="js/lobby.js"></script>
 <script src="js/game.js"></script>
 <script src="js/pwa.js"></script>
 </body>

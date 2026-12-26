@@ -138,6 +138,10 @@
     if (document.hidden) ctx.suspend(); else ctx.resume();
   });
 
+  // 여러 개가 한꺼번에 부서질 때 같은 소리가 겹쳐 커지지 않게 한다
+  const lastAt = {};
+  function again(name) { const t = ctx ? ctx.currentTime : 0, near = t - (lastAt[name] || -1) < 0.05; if (!near) lastAt[name] = t; return near; }
+
   const Sfx = {
     unlock,
     setMusic(on) {
@@ -164,6 +168,10 @@
     bomb() { noise(0.45, 700, { vol: 0.7, to: 70, filter: 'lowpass' }); tone(120, 0.4, { type: 'sine', vol: 0.55, to: 38 }); },
     star() { for (let i = 0; i < 7; i++) tone(note(i + 3), 0.3, { type: 'sine', vol: 0.14, at: i * 0.045 }); },
     make() { tone(note(4), 0.12, { vol: 0.2 }); tone(note(7), 0.25, { vol: 0.2, at: 0.07 }); },
+    ice() { if (again('ice')) return; noise(0.16, 5200, { vol: 0.34, to: 2600, q: 0.8 }); [9, 11, 13].forEach((n, i) => tone(note(n), 0.16, { type: 'sine', vol: 0.09, at: i * 0.035 })); },
+    lock() { if (again('lock')) return; noise(0.05, 3400, { vol: 0.4, q: 5 }); tone(1480, 0.18, { type: 'square', vol: 0.035 }); tone(2210, 0.22, { type: 'sine', vol: 0.1, at: 0.03 }); clack(0.5, 0.07); },
+    // 금이 갈 때는 짧게, 깨질 때는 우르르 무너진다
+    stone(gone) { if (again('stone')) return; noise(gone ? 0.3 : 0.12, 900, { vol: 0.5, to: 160, filter: 'lowpass' }); tone(140, 0.12, { type: 'sine', vol: 0.3, to: 60 }); if (gone) for (let i = 0; i < 4; i++) clack(0.5, 0.05 + i * 0.045); },
     roll() { for (let i = 0; i < 12; i++) clack(0.5, i * 0.045 + Math.random() * 0.03); },
     click() { clack(0.5); },
     win() { [0, 2, 4, 5, 7].forEach((n, i) => { tone(note(n), 0.4, { vol: 0.24, at: i * 0.11 }); tone(note(n) / 2, 0.4, { type: 'sine', vol: 0.15, at: i * 0.11 }); }); },

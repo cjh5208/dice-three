@@ -2,14 +2,14 @@
 (function () {
   'use strict';
   const { Board, COLS, ROWS } = DiceCore;
-  const { stage, progress, facesOf } = DiceStages;
+  const { stage, progress, kindsOf } = DiceStages;
   const Ranks = DiceRanks, Online = DiceOnline, Replay = DiceReplay;
   const $ = id => document.getElementById(id);
   const HINT_MS = 7000, { BUMPS, REROLLS } = Replay;
 
   /* ---------- 저장 ---------- */
   const KEY = 'dice-three-v1';
-  const save = Object.assign({ open: 1, stars: {}, muted: false, music: true, run: null, seenHelp: false, seenFaces: 6, ranks: {}, initials: '' }, (() => {
+  const save = Object.assign({ open: 1, stars: {}, muted: false, music: true, run: null, seenHelp: false, seenBlocks: [], ranks: {}, initials: '' }, (() => {
     try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; }
   })());
   const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* 저장이 막힌 환경 */ } };
@@ -20,20 +20,27 @@
   let ready = false, busy = true, playing = false, aiming = false, hintAt = 0, picked = save.run ? save.run.n : save.open;
 
   /* ---------- 아이콘: 게임과 같은 그림을 작은 캔버스에 그린다 ---------- */
-  function icon(v, sp, px) {
+  function icon(v, sp, px, ob) {
     const c = document.createElement('canvas'), d = Math.min(devicePixelRatio || 1, 3);
     c.width = c.height = px * d; c.style.width = c.style.height = px + 'px';
     const g = c.getContext('2d');
     g.imageSmoothingQuality = 'high';
     g.scale(px * d / 1.12, px * d / 1.12); g.translate(0.06, 0.06);
-    view.drawDie(g, { id: 0, v, sp: sp || null, x: 0, y: 0, scale: 1, sx: 1, rot: 0, alpha: 1, flash: 0, lift: 0, tilt: 0 });
+    view.drawDie(g, { id: 0, v, sp: sp || null, ob: ob || null, x: 0, y: 0, scale: 1, sx: 1, rot: 0, alpha: 1, flash: 0, lift: 0, tilt: 0 });
     return c;
   }
-  const NAMES = { score: '점수', run: '스트레이트', same: '트리플', special: '특수 주사위 만들기' };
+  const NAMES = { score: '점수', run: '스트레이트', same: '트리플', special: '특수 주사위 만들기', ice: '얼음 녹이기', lock: '자물쇠 열기', stone: '돌 깨기' };
+  const BLOCKS = {
+    ice: { name: '얼음 주사위', v: 3, text: '옮길 수 없고 매치도 안 됩니다. 옆에서 주사위를 터트리면 녹아서 보통 주사위가 됩니다.', tip: '얼음은 못 옮깁니다. 옆에서 터트려 녹이세요.' },
+    lock: { name: '자물쇠 주사위', v: 5, text: '옮길 수 없지만 매치는 됩니다. 옆의 주사위를 움직여 같이 터트리세요.', tip: '자물쇠는 못 옮깁니다. 매치에 넣어 터트리세요.' },
+    stone: { name: '돌 주사위', v: 0, text: '옮길 수 없고 눈도 없습니다. 옆에서 두 번 터트리면 깨집니다.', tip: '돌은 못 옮깁니다. 옆에서 두 번 터트리세요.' }
+  };
+  const blockOf = ob => BLOCKS[ob === 'crack' ? 'stone' : ob];
   function goalIcon(g) {
     if (g.type === 'score') return ['점수'];
     if (g.type === 'face') return [icon(g.v, null, 34)];
     if (g.type === 'run') return [3, 4, 5].map(v => icon(v, null, 26));
+    if (BLOCKS[g.type]) return [icon(BLOCKS[g.type].v, null, 34, g.type)];
     if (g.type === 'same') return [4, 4, 4].map(v => icon(v, null, 26));
     return [icon(2, 'row', 32), icon(5, 'bomb', 32)];
   }
@@ -81,6 +88,7 @@
   // 목표에 보탬이 된 주사위가 빛이 되어 위쪽 목표로 날아간다
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   function goalSources(g, x) {
+    if (BLOCKS[g.type]) return x.broken.filter(b => b.kind === g.type);
     if (g.type === 'face') return x.cleared.filter(c => c.die.v === g.v);
     if (g.type === 'special') return x.jackpot ? [...x.created, x.groups.find(k => k.kind === 'run' && k.len >= 6).cells[2]] : x.created;
     if (g.type !== 'score') return x.groups.filter(k => k.kind === g.type).flatMap(k => k.cells);
@@ -126,17 +134,23 @@
       total += s.score;
       st.goals.forEach((g, i) => { rest[i] = Math.max(0, rest[i] - progress(g, s)); });
     }
-    save.run = { n: st.n, sig: JSON.stringify(st), g: board.dump(), left: rest, moves, score: total, bumps, rerolls, seed, log: log && log.slice() };
+    save.run = { n: st.n, sig: sigOf(st), g: board.dump(), left: rest, moves, score: total, bumps, rerolls, seed, log: log && log.slice() };
     store();
   }
+  // 스테이지 구성이 그대로인지 알아보는 표시. 방해 주사위가 없던 예전 저장(faces 가 있다)도 같은 구성이면 이어진다.
+  const sigOf = s => JSON.stringify([s.n, s.faces || 6, s.moves, s.goals, s.blocks || []]);
+  const sameSig = (sig, s) => {
+    if (sig === sigOf(s)) return true;
+    try { return sigOf(JSON.parse(sig)) === sigOf(s); } catch { return false; }
+  };
   function clearRun() { save.run = null; store(); }
   // 저장된 판을 되살린다. 스테이지 구성이 바뀌었거나 데이터가 깨졌으면 버린다.
   function loadRun() {
     const r = save.run, count = x => Number.isInteger(x) && x >= 0;
     if (!r) return null;
     const s = Number.isInteger(r.n) && r.n >= 1 ? stage(r.n) : null;
-    const b = s && r.sig === JSON.stringify(s) && [r.moves, r.score, r.bumps, r.rerolls].every(count) &&
-      Array.isArray(r.left) && r.left.length === s.goals.length && r.left.every(count) ? Board.restore(r.g, s.faces) : null;
+    const b = s && sameSig(r.sig, s) && [r.moves, r.score, r.bumps, r.rerolls].every(count) &&
+      Array.isArray(r.left) && r.left.length === s.goals.length && r.left.every(count) ? Board.restore(r.g) : null;
     if (!b) { clearRun(); return null; }
     // 처음부터 다시 두어 똑같은 판이 나오면 난수까지 이어진 그 판을 쓴다. 안 맞으면(이전 버전의 저장 등) 이 기기 랭킹에만 올린다.
     const same = x => x && x.state === 'play' && x.moves === r.moves && x.score === r.score && x.bumps === r.bumps && x.rerolls === r.rerolls &&
@@ -156,13 +170,14 @@
     bumps = r ? r.bumps : BUMPS; rerolls = r ? r.rerolls : REROLLS;
     aiming = false; playing = true; busy = true;
     $('score').textContent = score.toLocaleString();
-    $('title').hidden = true; $('play').hidden = false;
-    board = old || new Board(seed, st.faces);
+    $('title').hidden = true; $('play').hidden = false; DiceLobby.stop();
+    board = old || new Board(seed, st.blocks);
     view.selected = view.cursor = view.hint = null;
     view.dice.clear();
     buildHud(); resize(); tip('');
     if (!save.seenHelp) { save.seenHelp = true; store(); await openHelp(); }
-    if (st.faces > save.seenFaces) { save.seenFaces = st.faces; store(); await openNewFace(st.faces); }
+    const fresh = kindsOf(n).filter(k => !save.seenBlocks.includes(k));
+    if (fresh.length) { save.seenBlocks = [...save.seenBlocks, ...fresh]; store(); await openNewBlock(fresh); }
     const mine = board;
     await view.deal(board);
     if (board !== mine) return;
@@ -172,7 +187,7 @@
     if (n === 1) tip('주사위를 옆으로 밀어 보세요. 3 4 5도 터집니다.');
   }
 
-  // 계산된 단계를 재생하고 목표를 갱신한다. 도중에 판이 바뀌면(처음으로) false.
+  // 계산된 단계를 재생하고 목표를 갱신한다. 도중에 판이 바뀌면(로비로 가기) false.
   async function play(steps, counts) {
     const mine = board;
     for (const s of steps) {
@@ -205,6 +220,11 @@
   async function trySwap(a, b) {
     if (busy || !playing || !view.dice.size) return;
     if (b.r < 0 || b.c < 0 || b.r >= ROWS || b.c >= COLS) return;
+    const stuck = [a, b].find(p => board.at(p.r, p.c).ob);
+    if (stuck) {
+      view.selected = null; idle(); view.shiver(stuck); Sfx.deny(); tip(blockOf(board.at(stuck.r, stuck.c).ob).tip);
+      return;
+    }
     busy = true; view.selected = null; view.hint = null; tip('');
     const mine = board, steps = board.swap(a, b);
     if (steps) { moves--; if (log) log.push(Replay.code.swap(a, b)); saveRun(steps); drawHud(); }
@@ -216,7 +236,7 @@
 
   async function useBump(p) {
     const d = board.at(p.r, p.c);
-    if (d.sp === 'star') { tip('별 주사위에는 쓸 수 없습니다. 다른 주사위를 고르세요.'); Sfx.deny(); return; }
+    if (!board.val(p.r, p.c)) { tip((d.ob ? blockOf(d.ob).name : '별 주사위') + '에는 쓸 수 없습니다. 다른 주사위를 고르세요.'); Sfx.deny(); return; }
     busy = true; aiming = false; bumps--; view.hint = null; tip(''); drawHud();
     const mine = board, steps = board.bump(p);
     if (log) log.push(Replay.code.bump(p));
@@ -329,7 +349,7 @@
   // 입력칸이 열려 있을 때 넘어가면 기록도 함께 올라간다는 것을 버튼에 적어 준다
   function drawButtons() {
     const also = entry && Ranks.initials($('rankName').value) ? '기록하고 ' : '';
-    $('resMain').textContent = also + $('resMain').dataset.text; $('resHome').textContent = also + '처음으로';
+    $('resMain').textContent = also + $('resMain').dataset.text; $('resHome').textContent = also + '로비로 가기';
   }
   function commitRank() {
     const rec = entry, name = Ranks.initials($('rankName').value);
@@ -396,13 +416,15 @@
     picked = Math.min(save.open, st ? Math.max(st.n, picked) : save.open);
     if (st && save.open === st.n + 1) picked = save.open;
     if (save.run) picked = save.run.n;
-    $('play').hidden = true; $('title').hidden = false;
+    $('play').hidden = true; $('title').hidden = false; DiceLobby.start();
     drawPicker();
   }
 
   function drawPicker() {
     $('pickNo').textContent = '스테이지 ' + picked;
-    $('pickFaces').textContent = '눈 1~' + facesOf(picked);
+    const kinds = kindsOf(picked);
+    $('pickBlocks').replaceChildren(...kinds.map(k => ready ? icon(BLOCKS[k].v, null, 26, k) : ''));
+    $('pickBlocks').setAttribute('aria-label', kinds.map(k => BLOCKS[k].name).join(', ')); $('pickBlocks').hidden = !kinds.length;
     $('pickStars').textContent = save.stars[picked] ? starText(save.stars[picked]) : starText(0);
     const run = save.run && save.run.n === picked ? save.run : null;
     if (run) $('pickStars').textContent = '남은 수 ' + run.moves + ', 점수 ' + run.score.toLocaleString();
@@ -419,13 +441,16 @@
     return new Promise(r => d.addEventListener('close', r, { once: true }));
   }
 
-  // 새 눈이 처음 나오는 스테이지에서 한 번만 보여 준다
-  function openNewFace(v) {
-    const d = $('newFace');
-    $('nfTitle').textContent = '새 주사위 ' + v;
-    $('nfDie').replaceChildren(icon(v, null, 104));
-    $('nfRun').replaceChildren(...[v - 2, v - 1, v].map(x => icon(x, null, 40)));
-    d.showModal();
+  // 방해 주사위가 처음 나오는 스테이지에서 한 번만 보여 준다
+  function openNewBlock(kinds) {
+    const d = $('newBlock');
+    $('nbList').replaceChildren(...kinds.map(k => {
+      const div = document.createElement('div'), h = document.createElement('h2'), p = document.createElement('p');
+      h.textContent = BLOCKS[k].name; p.textContent = BLOCKS[k].text;
+      div.append(icon(BLOCKS[k].v, null, kinds.length > 1 ? 72 : 104, k), h, p);
+      return div;
+    }));
+    d.showModal(); d.scrollTop = 0;
     return new Promise(r => d.addEventListener('close', r, { once: true }));
   }
 
@@ -478,7 +503,7 @@
     Sfx.unlock();
     if (busy || !playing || !bumps) return;
     aiming = !aiming; view.selected = view.hint = null; Sfx.click();
-    tip(aiming ? '눈을 1 올릴 주사위를 고르세요. ' + st.faces + ' 다음은 1입니다.' : '');
+    tip(aiming ? '눈을 1 올릴 주사위를 고르세요. 6 다음은 1입니다.' : '');
     drawHud(); idle();
     if (aiming) canvas.focus({ preventScroll: true });
   };
@@ -515,11 +540,11 @@
 
   /* ---------- 시작 ---------- */
   Sfx.setMuted(save.muted); Sfx.setMusic(save.music); drawSound();
-  loadRun(); picked = save.run ? save.run.n : save.open; drawPicker();
+  loadRun(); picked = save.run ? save.run.n : save.open; drawPicker(); DiceLobby.start();
   view.load().then(() => {
     document.querySelectorAll('[data-dice]').forEach(el => {
       const list = el.dataset.dice.split(' ');
-      el.append(...list.map(x => { const [v, sp] = x.split(':'); return icon(+v, sp, list.length > 3 ? 24 : 40); }));
+      el.append(...list.map(x => { const [v, sp, ob] = x.split(':'); return icon(+v, sp, list.length > 3 ? 24 : 40, ob); }));
     });
     view.start();
     ready = true; $('btnStart').disabled = false; drawPicker();

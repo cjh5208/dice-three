@@ -2,7 +2,13 @@
  * core.js — 게임 규칙 (화면과 무관한 순수 로직)
  *
  * 좌표는 (r, c), r=0 이 맨 윗줄. 칸에는 주사위 객체가 들어간다.
- *   die = { id, v: 1~faces (별 주사위는 0), sp: null | 'row' | 'col' | 'bomb' | 'star' }
+ *   die = { id, v: 1~6 (별과 돌은 0), sp: null | 'row' | 'col' | 'bomb' | 'star', ob: null | 'ice' | 'lock' | 'stone' | 'crack' }
+ *
+ * 방해 주사위(ob)는 손으로 옮길 수 없지만 다른 주사위처럼 아래로 떨어진다.
+ *   ice  : 얼어 있어 매치에 끼지 못한다. 옆에서 주사위가 터지면 녹아서 보통 주사위가 된다
+ *   lock : 매치에는 낀다. 터질 때 자물쇠도 함께 사라진다
+ *   stone: 눈이 없다. 옆에서 터지면 금이 가고(crack), 한 번 더 터지면 깨진다
+ * 특수 주사위의 폭발에 직접 맞아도 한 번 맞은 것으로 치고, 한 단계에 한 번만 맞는다. 판 전체 폭발은 한 번에 없앤다.
  *
  * 한 번의 조작은 결과를 끝까지 미리 계산해 "단계(step)" 배열로 돌려주고,
  * 화면(game.js)은 그 배열을 순서대로 재생만 한다.
@@ -11,7 +17,8 @@
   'use strict';
 
   const COLS = 7, ROWS = 8;
-  const MIN_FACES = 6, MAX_FACES = 9;   // 판마다 나오는 가장 큰 눈. 스테이지가 올라가면 늘어난다
+  const FACES = 6;
+  const BLOCKS = ['ice', 'lock', 'stone', 'crack'];
   // 새로 떨어지는 주사위가 "공짜 매치"를 만들 때 다시 뽑을 확률. 낮추면 연쇄가 많아진다.
   const REFILL_AVOID = 0.75;
 
@@ -51,51 +58,60 @@
   const LEN_MULT = { 3: 1, 4: 1.5, 5: 2.5, 6: 5, 7: 5, 8: 5 };
 
   class Board {
-    constructor(seed, faces) {
-      this.faces = faces || MIN_FACES;
+    // blocks: 방해 주사위의 자리 [[칸 번호, 종류], ...]
+    constructor(seed, blocks) {
       if (seed === undefined) seed = Math.random() * 2 ** 32;
       this.rng = makeRng(seed);
       // 힌트용 난수는 따로 둔다. 힌트를 몇 번 보든 판의 흐름이 같아야 서버가 기록을 다시 두어 볼 수 있다.
       this.pickRng = makeRng(seed ^ 0x5bd1e995);
       this.nextId = 1;
       this.g = [];
-      this.fillFresh();
+      this.fillFresh(blocks || []);
     }
 
-    make(v, sp) { return { id: this.nextId++, v, sp: sp || null }; }
-    roll() { return 1 + Math.floor(this.rng() * this.faces); }
+    make(v, sp, ob) { return { id: this.nextId++, v, sp: sp || null, ob: ob || null }; }
+    roll() { return 1 + Math.floor(this.rng() * FACES); }
     at(r, c) { return r >= 0 && r < ROWS && c >= 0 && c < COLS ? this.g[r][c] : null; }
-    val(r, c) { const d = this.at(r, c); return d ? d.v : 0; }
+    // 매치에 쓰는 눈. 얼어 있으면 없는 셈 친다
+    val(r, c) { const d = this.at(r, c); return d && d.ob !== 'ice' ? d.v : 0; }
 
     // 숫자 2차원 배열로 판을 만든다 (테스트용)
-    static from(rows, seed, faces) {
-      const b = new Board(seed === undefined ? 1 : seed, faces);
+    static from(rows, seed) {
+      const b = new Board(seed === undefined ? 1 : seed);
       b.g = rows.map(row => row.map(v => b.make(v, v === 0 ? 'star' : null)));
       return b;
     }
 
-    // 저장용: 칸마다 [눈, 능력]
-    dump() { return this.g.map(row => row.map(d => [d.v, d.sp])); }
+    // 저장용: 칸마다 [눈, 능력], 방해 주사위는 [눈, 능력, 종류]
+    dump() { return this.g.map(row => row.map(d => d.ob ? [d.v, d.sp, d.ob] : [d.v, d.sp])); }
 
     // 저장한 판을 되살린다. 형식이 조금이라도 이상하면 null.
-    static restore(rows, faces) {
+    static restore(rows) {
       const kinds = [null, 'row', 'col', 'bomb'];
       const ok = Array.isArray(rows) && rows.length === ROWS && rows.every(row => Array.isArray(row) && row.length === COLS &&
-        row.every(x => Array.isArray(x) && (x[1] === 'star' ? x[0] === 0
-          : Number.isInteger(x[0]) && x[0] >= 1 && x[0] <= faces && kinds.includes(x[1]))));
+        row.every(x => {
+          if (!Array.isArray(x)) return false;
+          const [v, sp, ob] = x;
+          if (ob !== undefined && (!BLOCKS.includes(ob) || sp !== null)) return false;
+          return sp === 'star' || ob === 'stone' || ob === 'crack' ? v === 0 : Number.isInteger(v) && v >= 1 && v <= FACES && kinds.includes(sp);
+        }));
       if (!ok) return null;
-      const b = new Board(undefined, faces);
-      b.g = rows.map(row => row.map(([v, sp]) => b.make(v, sp)));
+      const b = new Board();
+      b.g = rows.map(row => row.map(([v, sp, ob]) => b.make(v, sp, ob)));
       return b.findGroups().length ? null : b;
     }
 
-    fillFresh() {
+    fillFresh(blocks) {
       do {
         this.g = Array.from({ length: ROWS }, () => new Array(COLS).fill(null));
         for (let r = 0; r < ROWS; r++) {
           for (let c = 0; c < COLS; c++) {
             do { this.g[r][c] = this.make(this.roll()); } while (this.matchesAt(r, c));
           }
+        }
+        for (const [i, ob] of blocks) {
+          const d = this.g[Math.floor(i / COLS)][i % COLS];
+          d.ob = ob; if (ob === 'stone') d.v = 0;
         }
       } while (!this.findMove());
     }
@@ -160,7 +176,7 @@
     isValidSwap(a, b) {
       if (Math.abs(a.r - b.r) + Math.abs(a.c - b.c) !== 1) return false;
       const da = this.at(a.r, a.c), db = this.at(b.r, b.c);
-      if (!da || !db) return false;
+      if (!da || !db || da.ob || db.ob) return false;
       if (da.sp === 'star' || db.sp === 'star' || (da.sp && db.sp)) return true;
       this.swapCells(a, b);
       const ok = this.matchesAt(a.r, a.c) || this.matchesAt(b.r, b.c);
@@ -224,8 +240,8 @@
     // 아이템: 눈금 +1 (가장 큰 눈 다음은 1)
     bump(p) {
       const d = this.at(p.r, p.c);
-      if (!d || d.sp === 'star') return null;
-      d.v = d.v % this.faces + 1;
+      if (!d || !this.val(p.r, p.c)) return null;
+      d.v = d.v % FACES + 1;
       return this.resolve({ prefer: [p] });
     }
 
@@ -234,7 +250,7 @@
       const normal = [], hits = [], transforms = [];
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const d = this.g[r][c];
-        if (d.sp) hits.push({ r, c }); else normal.push({ r, c, die: d });
+        if (d.sp) hits.push({ r, c }); else if (!d.ob) normal.push({ r, c, die: d });
       }
       for (let i = 0; i < n && normal.length; i++) {
         const p = normal.splice(Math.floor(this.rng() * normal.length), 1)[0];
@@ -254,7 +270,7 @@
       do {
         for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
           const d = this.g[r][c];
-          if (d.sp !== 'star') d.v = this.roll();
+          if (this.val(r, c)) d.v = this.roll();
         }
         if (this.findGroups().length) this.breakMatches();
       } while ((this.findGroups().length || !this.findMove()) && ++tries < 500);
@@ -263,7 +279,7 @@
     breakMatches() {
       for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
         const d = this.g[r][c];
-        for (let i = 0; i < 20 && d.sp !== 'star' && this.matchesAt(r, c); i++) d.v = this.roll();
+        for (let i = 0; i < 20 && this.val(r, c) && this.matchesAt(r, c); i++) d.v = this.roll();
       }
     }
 
@@ -283,10 +299,10 @@
     }
 
     mostCommon() {
-      const n = new Array(this.faces + 1).fill(0);
-      for (const row of this.g) for (const d of row) if (d && d.v) n[d.v]++;
+      const n = new Array(FACES + 1).fill(0);
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) n[this.val(r, c)]++;
       let best = 1;
-      for (let v = 2; v <= this.faces; v++) if (n[v] > n[best]) best = v;
+      for (let v = 2; v <= FACES; v++) if (n[v] > n[best]) best = v;
       return best;
     }
 
@@ -297,10 +313,14 @@
       const spent = new Set();
       const key = (r, c) => r * COLS + c;
 
-      const hit = (r, c, t) => {
-        const d = this.at(r, c);
-        if (!d || cleared.has(key(r, c))) return;
-        cleared.set(key(r, c), { r, c, die: d, t });
+      // 얼음과 돌은 터지는 대신 한 겹 벗겨진다. by: 옆에서 터져 이것을 건드린 칸
+      const hurt = new Map();
+      const hit = (r, c, t, full, by) => {
+        const d = this.at(r, c), k = key(r, c);
+        if (!d || cleared.has(k) || (hurt.has(k) && !full)) return;
+        if (!full && (d.ob === 'ice' || d.ob === 'stone')) { hurt.set(k, { r, c, die: d, t, by, to: d.ob === 'ice' ? null : 'crack' }); return; }
+        hurt.delete(k);
+        cleared.set(k, { r, c, die: d, t, by });
         if (d.sp && !spent.has(d.id)) queue.push({ type: d.sp, r, c, t, v: d.v });
       };
 
@@ -333,7 +353,7 @@
             hit(r, c, f.t + 0.05 * Math.max(Math.abs(r - f.r), Math.abs(c - f.c)));
         } else if (f.type === 'all') {
           for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
-            hit(r, c, f.t + 0.05 * Math.sqrt((r - f.r) ** 2 + (c - f.c) ** 2));     // hypot 은 브라우저마다 끝자리가 다를 수 있다
+            hit(r, c, f.t + 0.05 * Math.sqrt((r - f.r) ** 2 + (c - f.c) ** 2), true);     // hypot 은 브라우저마다 끝자리가 다를 수 있다
         } else if (f.type === 'star') {
           // 다른 폭발에 휘말린 별은 가장 많은 숫자를 고른다
           const v = f.v || this.mostCommon();
@@ -345,7 +365,7 @@
             if (!d || d.v !== v || cleared.has(key(r, c))) continue;
             const t = f.t + 0.22 + i * 0.03;
             f.targets.push({ r, c, t });
-            if (f.turn && !d.sp) {
+            if (f.turn && !d.sp && d.ob !== 'ice') {
               d.sp = f.turn === 'bomb' ? 'bomb' : (i % 2 ? 'row' : 'col');
               transforms.push({ r, c, die: d, sp: d.sp, t: t - 0.05 });
             }
@@ -354,6 +374,18 @@
           }
         }
       }
+
+      // 주사위가 터진 자리의 상하좌우에 있는 얼음과 돌도 맞는다. 돌이 깨지는 것은 옆에 영향을 주지 않는다.
+      for (const x of [...cleared.values()]) {
+        if (x.die.ob === 'crack' || x.die.ob === 'stone') continue;
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const d = this.at(x.r + dr, x.c + dc);
+          if (d && d.ob && d.ob !== 'lock') hit(x.r + dr, x.c + dc, x.t + 0.04, false, { r: x.r, c: x.c });
+        }
+      }
+      const broken = [];
+      for (const x of hurt.values()) if (!x.to) broken.push({ r: x.r, c: x.c, v: x.die.v, kind: 'ice' });
+      for (const x of cleared.values()) if (x.die.ob) broken.push({ r: x.r, c: x.c, v: x.die.v, kind: x.die.ob === 'crack' ? 'stone' : x.die.ob });
 
       /* 특수 주사위 생성 */
       const created = [];
@@ -398,19 +430,20 @@
         g.score = Math.round(pips * 10 * LEN_MULT[g.len] * chain);
         score += g.score;
       }
-      const collected = new Array(this.faces + 1).fill(0);
+      const collected = new Array(FACES + 1).fill(0);
       for (const x of cleared.values()) {
         collected[x.die.v]++;
         if (!inGroup.has(key(x.r, x.c))) score += (x.die.v || 10) * 10 * chain;
       }
 
+      for (const x of hurt.values()) x.die.ob = x.to;
       for (const x of cleared.values()) this.g[x.r][x.c] = null;
       for (const x of created) this.g[x.r][x.c] = x.die;
       const { falls, spawns } = this.collapse();
 
       return {
-        chain, groups, fires, transforms, created, falls, spawns, score, collected, jackpot,
-        cleared: [...cleared.values()],
+        chain, groups, fires, transforms, created, falls, spawns, score, collected, jackpot, broken,
+        cleared: [...cleared.values()], hurt: [...hurt.values()],
         same: groups.filter(g => g.kind === 'same').length,
         run: groups.filter(g => g.kind === 'run').length
       };
@@ -442,7 +475,7 @@
     }
   }
 
-  const api = { COLS, ROWS, MIN_FACES, MAX_FACES, Board, scanLine, makeRng };
+  const api = { COLS, ROWS, FACES, Board, scanLine, makeRng };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DiceCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -12,8 +12,10 @@
   const W = COLS + EDGE * 2, H = ROWS + EDGE * 2;
   const CELL = 192, FRAMES = 16;      // 스프라이트 시트 규격: 1~9 다음 줄이 별
   const STAR_ROW = 9;
+  const BLOCK = { stone: 0, crack: 1, ice: 2, lock: 3 };      // blocks.webp 의 칸 순서. 얼음과 자물쇠는 주사위 위에 겹쳐 그린다
   const DIE = 1.18;                   // 스프라이트 한 칸을 그릴 크기(칸 단위). 주사위 몸통은 약 0.83칸
   const COLORS = ['#ffd65c', '#ff3350', '#ff6a2a', '#ffb51f', '#2fce5b', '#3391ff', '#a452ff', '#ff7cc8', '#22c7c9', '#f4efe6'];
+  const SHARD = { ice: '#bfe6ff', lock: '#ffd65c', stone: '#a9a3a0', crack: '#a9a3a0' };       // 부서질 때 튀는 조각 색
   const HEAT = ['#ffd65c', '#ffd65c', '#ffd65c', '#ffa03c', '#ff6a5c', '#ff6ac0', '#b98aff'];   // 연쇄가 이어질수록 뜨거워지는 색
   const MAX_PARTICLES = 420;
   const FONT = '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
@@ -66,8 +68,8 @@
       this.shadow = this.makeShadow();
       // 색마다 미리 그려 두고 이미지로만 찍는다. 매 프레임 그라디언트를 만들면 폰에서 느리다.
       this.tint = {};
-      for (const c of [...COLORS, ...HEAT, '#ffffff']) if (!this.tint[c]) this.tint[c] = this.makeTint(c);
-      return Promise.all([get('dice', 'assets/dice.webp'), get('tray', 'assets/tray.webp')]);
+      for (const c of [...COLORS, ...HEAT, ...Object.values(SHARD), '#ffffff']) if (!this.tint[c]) this.tint[c] = this.makeTint(c);
+      return Promise.all([get('dice', 'assets/dice.webp'), get('tray', 'assets/tray.webp'), get('blocks', 'assets/blocks.webp')]);
     }
 
     start() { requestAnimationFrame(t => { this.last = t; this.frame(t); }); }
@@ -190,7 +192,7 @@
     /* ---------- 주사위 ---------- */
 
     addDie(die, r, c) {
-      const s = { id: die.id, v: die.v, sp: die.sp, x: c, y: r, scale: 1, sx: 1, rot: 0, alpha: 1, flash: 0, lift: 0, tilt: 0 };
+      const s = { id: die.id, v: die.v, sp: die.sp, ob: die.ob, x: c, y: r, scale: 1, sx: 1, rot: 0, alpha: 1, flash: 0, lift: 0, tilt: 0 };
       this.dice.set(die.id, s);
       return s;
     }
@@ -218,9 +220,15 @@
       this.tween(s, { sx: 1 }, 140, { ease: Ease.back });
     }
 
+    find(p) { return [...this.dice.values()].find(s => Math.round(s.x) === p.c && Math.round(s.y) === p.r); }
+    // 옮길 수 없는 주사위를 밀었을 때 제자리에서 부르르 떤다
+    shiver(p) {
+      const s = this.find(p);
+      if (s) this.tween(s, {}, 260, { each: q => { s.tilt = Math.sin(q * Math.PI * 5) * 0.09 * (1 - q); } });
+    }
+
     async swap(a, b, ok) {
-      const find = p => [...this.dice.values()].find(s => Math.round(s.x) === p.c && Math.round(s.y) === p.r);
-      const A = find(a), B = find(b);
+      const A = this.find(a), B = this.find(b);
       if (!A || !B) return;
       A.lift = 1;
       Sfx.swap();
@@ -250,7 +258,7 @@
       this.shake = 0.6;
       const all = [];
       board.g.forEach((row, r) => row.forEach((d, c) => {
-        if (d.sp !== 'star') all.push(this.rollTo(d, (r + c) * 22, 1));
+        if (board.val(r, c)) all.push(this.rollTo(d, (r + c) * 22, 1));
       }));
       await Promise.all(all);
     }
@@ -302,10 +310,21 @@
 
       let end = lead;
       for (const x of st.cleared) {
-        const t = Math.max(at.get(key(x)) || 0, lead + x.t * 1000);
+        const t = Math.max(at.get(key(x.by || x)) || 0, lead + x.t * 1000);
         end = Math.max(end, t);
         const s = this.dice.get(x.die.id);
         if (s) this.after(t, () => this.pop(s));
+      }
+      // 얼음이 녹거나 돌에 금이 간다. 옆 주사위 때문이면 그 주사위가 터지는 때에 맞춘다.
+      for (const x of st.hurt) {
+        const t = Math.max(x.by && at.get(key(x.by)) || 0, lead + x.t * 1000);
+        end = Math.max(end, t);
+        const s = this.dice.get(x.die.id);
+        if (s) this.after(t, () => {
+          this.shatter(s, x.to ? 6 : 12);
+          s.ob = x.to; s.flash = 0.8; s.scale = 1.14;
+          this.tween(s, { flash: 0, scale: 1 }, 260, { ease: Ease.back });
+        });
       }
       for (const x of st.created) {
         const s = this.addDie(x.die, x.r, x.c);
@@ -336,8 +355,16 @@
       await Promise.all(moves);
     }
 
+    // 얼음, 자물쇠, 돌이 부서지며 조각이 튄다
+    shatter(s, n) {
+      const color = SHARD[s.ob];
+      this.burst(s.x, s.y, color, n);
+      if (s.ob === 'ice') Sfx.ice(); else if (s.ob === 'lock') Sfx.lock(); else Sfx.stone(s.ob === 'crack');
+    }
+
     pop(s) {
-      this.burst(s.x, s.y, COLORS[s.v], s.sp ? 16 : 10);
+      if (s.ob) this.shatter(s, 14);
+      if (s.v || s.sp) this.burst(s.x, s.y, COLORS[s.v], s.sp ? 16 : 10);
       s.flash = 0.7;
       this.tween(s, { scale: 1.26, tilt: s.id % 2 ? 0.16 : -0.16 }, 65)
         .then(() => this.tween(s, { scale: 0, alpha: 0.2, tilt: s.id % 2 ? -0.9 : 0.9, flash: 0 }, 130, { ease: Ease.lin }))
@@ -489,7 +516,8 @@
         s.glint = [Math.cos(a) * 0.46, Math.sin(a) * 0.46, z];
       }
       const row = s.v ? s.v - 1 : STAR_ROW, fr = ((Math.round(s.rot) % FRAMES) + FRAMES) % FRAMES;
-      g.drawImage(this.img.dice, fr * CELL, row * CELL, CELL, CELL, -DIE / 2, -DIE / 2, DIE, DIE);
+      if (s.v || !s.ob) g.drawImage(this.img.dice, fr * CELL, row * CELL, CELL, CELL, -DIE / 2, -DIE / 2, DIE, DIE);
+      if (s.ob) g.drawImage(this.img.blocks, BLOCK[s.ob] * CELL, 0, CELL, CELL, -DIE / 2, -DIE / 2, DIE, DIE);
       if (s.sp && s.sp !== 'star' && fr === 0) this.drawBadge(g, s.sp, pulse);
       if (s.sp && s.glint) { const [x, y, z] = s.glint; g.drawImage(this.tint[COLORS[0]].spark, x - z / 2, y - z / 2, z, z); }
       if (s.flash > 0.01) {
